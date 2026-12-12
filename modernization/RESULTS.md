@@ -179,23 +179,38 @@ Live at <https://paperbenni-bot.github.io/training-material/>
 paperbenni-bot account; the repo name must be `training-material`
 so the project-Pages URL matches the `/training-material/` base).
 
-The publish repo is a **single-commit snapshot** of this repo's
-`poc/modern-site` HEAD (no upstream history), refreshed by
-re-exporting and pushing a new snapshot commit:
+Development happens in this checkout on `poc/modern-site`. The bot
+repo is published from a local `publish` branch **in this same
+repo** (no separate publish clone): `publish` continues the bot
+repo's snapshot lineage (no upstream history) and its tree differs
+from `poc/modern-site` only by the Pages deploy workflow, the
+README alpha notice, and snapshot exclusions (e.g. `Gemfile`,
+`api/**`). The remote is named `paperbenni-bot`.
+
+To publish new `poc/modern-site` commits, apply them onto the
+local `publish` branch with a temporary index (no checkout switch,
+no second clone), then push:
 
 ```bash
-rm -rf /tmp/gtn-publish && mkdir /tmp/gtn-publish
-git archive HEAD | tar -x -C /tmp/gtn-publish
-cd /tmp/gtn-publish
-rm -rf .github/workflows && mkdir -p .github/workflows
-# add the VitePress+Bun Pages deploy workflow (see the published repo)
-git init -b main
-git config user.name "paperbenni-bot"
-git config user.email "paperbenni-bot@gmx.de"
-git add -A && git commit -m "alpha snapshot: VitePress migration preview"
-gh repo create paperbenni-bot/training-material --public --source=. --push  # first time only
-git push origin main  # subsequent snapshots
+gh api user --jq .login   # must print: paperbenni-bot
+git fetch paperbenni-bot main
+export GIT_INDEX_FILE=$(mktemp)
+git read-tree publish
+git diff <last-published-poc-sha>..poc/modern-site | git apply --cached
+tree=$(git write-tree)
+commit=$(GIT_AUTHOR_NAME="paperbenni-bot" \
+  GIT_AUTHOR_EMAIL="paperbenni-bot@gmx.de" \
+  GIT_COMMITTER_NAME="paperbenni-bot" \
+  GIT_COMMITTER_EMAIL="paperbenni-bot@gmx.de" \
+  git commit-tree "$tree" -p publish \
+  -m "alpha: publish poc/modern-site @<short-sha>")
+git update-ref refs/heads/publish "$commit"
+git push paperbenni-bot publish:main
+unset GIT_INDEX_FILE
 ```
+
+(The originally-created `/tmp/gtn-publish` clone is retired; the
+snapshot lineage lives on as the local `publish` branch.)
 
 CI notes: `bun install --frozen-lockfile --ignore-scripts` (the
 transitive `canvas` native build fails on GitHub runners and is
