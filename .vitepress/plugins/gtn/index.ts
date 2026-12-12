@@ -48,6 +48,108 @@ function replaceGtnStatsSnippetPlain(
   )
 }
 
+/** Assemble a `layout: faq-page` body, mirroring _layouts/faq-page.html:
+ *  authored index files are frontmatter-only stubs; the layout lists
+ *  every `layout: faq` snippet under snippets_dir (default: the page's
+ *  own directory), grouped by `area`, each rendered as a tip box,
+ *  plus (for tutorial pages) the two general Galaxy FAQs, an optional
+ *  cited bibliography, and the support buttons. */
+function buildFaqPageBody(
+  root: string,
+  fm: Record<string, any>,
+  relSlash: string,
+): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const snippetsDir = fm.snippets_dir
+    ? String(fm.snippets_dir).replace(/^\//, '').replace(/\/$/, '')
+    : path.posix.dirname(relSlash)
+  const files: string[] = []
+  const walk = (dirRel: string) => {
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(path.join(root, dirRel), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const r = `${dirRel}/${e.name}`
+      if (e.isDirectory()) walk(r)
+      else if (e.isFile() && e.name.endsWith('.md') && e.name !== 'index.md') files.push(r)
+    }
+  }
+  walk(snippetsDir)
+  type FaqItem = { path: string; title: string; description?: string; area?: string; url: string }
+  const faqs: FaqItem[] = []
+  for (const rel of files) {
+    try {
+      const { fm: f } = parseFrontmatter(
+        dedupeFrontmatter(fs.readFileSync(path.join(root, rel), 'utf8')),
+      )
+      if (String(f.layout || '') !== 'faq') continue
+      faqs.push({
+        path: rel,
+        title: String(f.title || path.basename(rel, '.md')),
+        description: f.description ? String(f.description) : undefined,
+        area: f.area ? String(f.area) : undefined,
+        url: '/' + rel.replace(/\.md$/, '.html'),
+      })
+    } catch {}
+  }
+  let sorted: FaqItem[]
+  if (Array.isArray(fm.area_order) && fm.area_order.length) {
+    sorted = fm.area_order.flatMap((a: any) => faqs.filter((q) => q.area === String(a)))
+  } else {
+    sorted = [...faqs]
+      .sort((x, y) => x.title.localeCompare(y.title))
+      .sort((x, y) => {
+        if (x.area === y.area) return 0
+        if (!x.area) return -1
+        if (!y.area) return 1
+        return String(x.area).localeCompare(String(y.area))
+      })
+  }
+  const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : s)
+  const parts: string[] = []
+  let started = false
+  let prevArea: string | undefined
+  for (const q of sorted) {
+    if (!started || q.area !== prevArea) {
+      if (started) parts.push('<br>')
+      if (!q.area) {
+        parts.push('<h3 id="tutorial-faqs"><a href="#tutorial-faqs">Tutorial Questions</a></h3>\n<hr>')
+      } else {
+        parts.push(`<h3 id="${esc(q.area)}"><a href="#${esc(q.area)}">${esc(cap(q.area))}</a></h3>\n<hr>`)
+      }
+      prevArea = q.area
+      started = true
+    }
+    parts.push(
+      `<h4 class="faq-area"> ${esc(q.title)} <a href="/training-material${q.url}"><i class="fas fa-external-link-alt"></i></a> </h4>`,
+    )
+    if (q.description) parts.push(q.description)
+    parts.push(`{% snippet ${q.path} box_type="tip" %}`)
+  }
+  if (relSlash.includes('/tutorials/')) {
+    parts.push(
+      '<br>\n\n<h3 id="general-faqs"><a href="#general-faqs">General Questions</a></h3>\n<hr>',
+      '<h4 class="faq-area"> Can\'t find one of the tools for this tutorial? <a href="/training-material/faqs/galaxy/tools_missing.html"><i class="fas fa-external-link-alt"></i></a> </h4>',
+      '{% snippet faqs/galaxy/tools_missing.md %}',
+      '<h4 class="faq-area"> Running into an error? <a href="/training-material/faqs/galaxy/analysis_troubleshooting.html"><i class="fas fa-external-link-alt"></i></a> </h4>',
+      '{% snippet faqs/galaxy/analysis_troubleshooting.md %}',
+    )
+  }
+  if (fm.cited) {
+    parts.push('<h2 id="bibliography">References</h2>\n\n{% bibliography --cited %}')
+  }
+  parts.push(
+    '<br><br><hr>\n\n<h5>Still have questions?</h5>\n\n' +
+      '<a class="gtn-btn" href="https://gitter.im/Galaxy-Training-Network/Lobby" target="_blank" rel="noopener">Gitter Chat Support</a> ' +
+      '<a class="gtn-btn gtn-btn-alt" href="https://help.galaxyproject.org" target="_blank" rel="noopener">Galaxy Help Forum</a>',
+  )
+  return parts.join('\n\n') + '\n'
+}
+
 const DECK_DEST_RE = /\/slides(_[A-Z]+)*\.html(?:[?#].*)?$/
 const ASSET_DEST_RE = /\.(ga|json|zip|gz|bib|tsv|csv|pdf|ipynb|Rmd)(?:[?#].*)?$/i
 
@@ -311,6 +413,10 @@ export function gtnMdPlugin(root: string) {
       } else if (relSlash === 'stats/index.md') {
         const cut = workBody.indexOf('{% assign tutorials')
         if (cut >= 0) workBody = trimHead(workBody.slice(0, cut)) + '\n\n<StatsDashboard />\n'
+      } else if (String(fm.layout || fm.gtn_layout || '') === 'faq-page') {
+        // Frontmatter-only stub: Jekyll's faq-page layout assembles the
+        // listing (local FAQ snippets + general FAQs for tutorials).
+        workBody = buildFaqPageBody(root, fm, relSlash)
       } else if (relSlash === 'feedback.md') {
         // Authored body is a Chart.js dashboard over site.data.feedback
         // (not modelled by the scan); keep its intro sentiment, swap the
@@ -372,6 +478,33 @@ export function gtnMdPlugin(root: string) {
         if (!/^prev:/m.test(fmText)) pn.push('prev: false')
         if (!/^next:/m.test(fmText)) pn.push('next: false')
         if (pn.length) newFm = newFm.replace(/\n---\s*$/, `\n${pn.join('\n')}\n---\n`)
+      }
+
+      // FAQ listing pages carry no authored title; mirror Jekyll's
+      // og-title ("FAQs / <Tutorial> / <Topic>", reversed for <title>).
+      if (fmMatch && layoutVal === 'faq-page' && !fm.title) {
+        const parts = relSlash.split('/')
+        const topicSlug = parts[0] === 'topics' ? parts[1] : ''
+        const topicTitle = (data as any).topics?.[topicSlug]?.title
+        const tutSlug =
+          parts[0] === 'topics' && parts[2] === 'tutorials' ? parts[3] : ''
+        const tutTitle = tutSlug
+          ? ((data as any).tutorialsByTopic?.[topicSlug] || []).find(
+              (t: any) => t.slug === tutSlug,
+            )?.title
+          : undefined
+        const og: string[] = []
+        if (topicTitle) og.push(String(topicTitle))
+        if (tutTitle) og.push(String(tutTitle))
+        og.push(
+          relSlash.startsWith('faqs/gtn/')
+            ? 'GTN FAQs'
+            : relSlash.startsWith('faqs/galaxy/')
+              ? 'Galaxy FAQs'
+              : 'FAQs',
+        )
+        const pageTitle = og.reverse().join(' / ')
+        newFm = newFm.replace(/\n---\s*$/, `\ntitle: ${JSON.stringify(pageTitle)}\n---\n`)
       }
 
       // Tutorial asset/citation facts for header/footer components.

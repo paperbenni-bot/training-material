@@ -23,6 +23,10 @@ const crumbs = computed(() => {
   return out
 })
 const people = computed(() => fm.value.contributors || fm.value.contributions?.authorship || [])
+const isFaqPage = computed(
+  () => String(fm.value.gtn_layout || fm.value.layout || '') === 'faq-page',
+)
+const heading = computed(() => (isFaqPage.value ? 'Frequently Asked Questions' : fm.value.title))
 </script>
 
 <template>
@@ -34,7 +38,7 @@ const people = computed(() => fm.value.contributors || fm.value.contributions?.a
       </template>
       <span> › FAQ</span>
     </nav>
-    <h1>{{ fm.title }}</h1>
+    <h1>{{ heading }}</h1>
     <p v-if="fm.description" class="gtn-faq-desc"><i>{{ fm.description }}</i></p>
     <p v-if="people.length">
       Authors:
