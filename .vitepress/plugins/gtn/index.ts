@@ -61,6 +61,7 @@ function buildFaqPageBody(
 ): string {
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const escAttr = (s: string) => esc(s).replace(/"/g, '&quot;')
   const snippetsDir = fm.snippets_dir
     ? String(fm.snippets_dir).replace(/^\//, '').replace(/\/$/, '')
     : path.posix.dirname(relSlash)
@@ -124,7 +125,7 @@ function buildFaqPageBody(
       started = true
     }
     parts.push(
-      `<h4 class="faq-area"> ${esc(q.title)} <a href="/training-material${q.url}"><i class="fas fa-external-link-alt"></i></a> </h4>`,
+      `<h4 class="faq-area"> ${esc(q.title)} <a href="/training-material${q.url}" aria-label="Open FAQ: ${escAttr(q.title)}"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a> </h4>`,
     )
     if (q.description) parts.push(q.description)
     parts.push(`{% snippet ${q.path} box_type="tip" %}`)
@@ -132,9 +133,9 @@ function buildFaqPageBody(
   if (relSlash.includes('/tutorials/')) {
     parts.push(
       '<h3 id="general-faqs"><a href="#general-faqs">General Questions</a></h3>\n<hr>',
-      '<h4 class="faq-area"> Can\'t find one of the tools for this tutorial? <a href="/training-material/faqs/galaxy/tools_missing.html"><i class="fas fa-external-link-alt"></i></a> </h4>',
+      '<h4 class="faq-area"> Can\'t find one of the tools for this tutorial? <a href="/training-material/faqs/galaxy/tools_missing.html" aria-label="Open FAQ: Can\'t find one of the tools for this tutorial?"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a> </h4>',
       '{% snippet faqs/galaxy/tools_missing.md %}',
-      '<h4 class="faq-area"> Running into an error? <a href="/training-material/faqs/galaxy/analysis_troubleshooting.html"><i class="fas fa-external-link-alt"></i></a> </h4>',
+      '<h4 class="faq-area"> Running into an error? <a href="/training-material/faqs/galaxy/analysis_troubleshooting.html" aria-label="Open FAQ: Running into an error?"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a> </h4>',
       '{% snippet faqs/galaxy/analysis_troubleshooting.md %}',
     )
   }
@@ -2800,6 +2801,31 @@ body.remark-container .contributor-badge img{width:2em;height:2em;flex:none;obje
 .remark-slide-container:nth-child(1) .remark-slide-content.inverse a{color:#77bbff}
 .remark-slide-container:nth-child(1) .remark-slide-content.inverse .footnote{color:#aaaaaa}
 .remark-slide-container:nth-child(1) .remark-slide-content.inverse img.cover-logo{background:#ffffff!important;border-radius:.5em;padding:.4em .8em}
+/* Portrait phones: remark scales the 1210x681 slide to viewport width
+   (0.32x at 390px), so base type rendered at ~6px and footnotes at
+   ~5px. Counter-scale inside the slide (design px) and reclaim the
+   4em side padding; header/footer chrome gets the same bump. Title
+   slide footnotes flow after the badges instead of sitting absolute
+   (bottom:2em/4em inline) where the larger type overlapped the h1. */
+@media (max-width:640px) and (orientation:portrait){
+body.remark-container .remark-slide-content{font-size:30px;padding:24px 40px;overflow-y:auto}
+body.remark-container h1{font-size:58px}
+body.remark-container h2{font-size:50px}
+body.remark-container h3{font-size:40px}
+body.remark-container p,body.remark-container li{line-height:1.35}
+body.remark-container .remark-code{font-size:22px}
+body.remark-container img{max-width:100%;max-height:500px}
+body.remark-container img.cover-logo{max-height:5.2em}
+body.remark-container .footnote{font-size:25px;line-height:1.35;width:94%;left:3%}
+body.remark-container .my-header span{font-size:28px;top:14px;left:22px}
+body.remark-container .my-header a{padding:6px 8px}
+body.remark-container .my-footer img{height:68px!important}
+body.remark-container .remark-slide-number{font-size:26px}
+body.remark-container .remark-slide-container:nth-child(1) .remark-slide-content h1{font-size:52px}
+body.remark-container .remark-slide-container:nth-child(1) .remark-slide-content img.cover-logo{max-height:4.4em}
+body.remark-container .remark-slide-container:nth-child(1) .contributors-line{margin-bottom:.4rem}
+body.remark-container .remark-slide-container:nth-child(1) .remark-slide-content .footnote{position:static!important;width:auto;font-size:21px;line-height:1.3;margin-top:.45em}
+}
 </style>
 <meta name="theme-color" content="#2c3143">
 </head>

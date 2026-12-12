@@ -79,3 +79,36 @@ const displayTitle = computed(() => {
     <div v-if="hasContent" v-show="open" class="gtn-box-body"><slot /></div>
   </div>
 </template>
+
+<style scoped>
+/* Title text must be able to shrink/wrap instead of pushing the fold
+   icon out of the overflow-hidden box on long single-line titles. */
+.gtn-box-title > span {
+  min-width: 0;
+}
+.gtn-fold-icon {
+  flex: none;
+}
+/* Single-line toggle titles measured 40px tall; give coarse pointers
+   a 44px tap target. */
+@media (pointer: coarse) {
+  button.gtn-box-toggle {
+    min-height: 44px;
+  }
+}
+/* Boxes nest one body-padding step (16px) per level; on narrow
+   screens that left nested content 278px wide at 360px. Tighten the
+   outer step and nested boxes' own padding/margins. */
+@media (max-width: 480px) {
+  .gtn-box-title,
+  .gtn-box-body {
+    padding-inline: 0.75rem;
+  }
+  .gtn-box-body :deep(.gtn-box-body) {
+    padding-inline: 0.6rem;
+  }
+  .gtn-box-body :deep(.gtn-box) {
+    margin-block: 0.85rem;
+  }
+}
+</style>

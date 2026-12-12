@@ -20,12 +20,22 @@ const dirPath = computed(() => {
 
 const authorNames = computed(() => {
   const ids = fm.value.contributions?.authorship || fm.value.contributors || []
-  return (Array.isArray(ids) ? ids : [ids]).map((x: any) => {
-    const id = String(typeof x === 'object' ? x.userid ?? x.id ?? '' : x)
-    const c = gtn.contributors[id] || Object.values(gtn.contributors).find((c: any) => c.id.toLowerCase() === id.toLowerCase())
-    return c?.name || id
-  })
+  return (Array.isArray(ids) ? ids : [ids])
+    .map((x: any) => {
+      const id = String(typeof x === 'object' ? x.userid ?? x.id ?? '' : x).trim()
+      if (!id) return ''
+      const c = gtn.contributors[id] || Object.values(gtn.contributors).find((c: any) => c.id.toLowerCase() === id.toLowerCase())
+      return c?.name || id
+    })
+    .filter(Boolean)
 })
+// `key_points: []` (present but empty) must not render the Key points
+// box title above an empty list.
+const keyPoints = computed(() =>
+  (Array.isArray(fm.value.key_points) ? fm.value.key_points : [])
+    .map((x: any) => String(x ?? ''))
+    .filter((x: string) => x.replace(/<[^>]*>/g, '').trim()),
+)
 
 const references = computed(() =>
   ((fm.value.gtn_citations || []) as string[])
@@ -51,7 +61,9 @@ const glossary = computed(() => {
   const entries: [string, string][] = Array.isArray(a)
     ? a.map((x: any) => (Array.isArray(x) ? [String(x[0]), String(x[1] ?? '')] : [String(x), '']))
     : Object.entries(a).map(([k, v]: [string, any]) => [k, String(v)])
-  return entries.sort((x, y) => x[0].localeCompare(y[0]))
+  return entries
+    .filter(([term]) => term.trim())
+    .sort((x, y) => x[0].localeCompare(y[0]))
 })
 
 const funders = computed(() => {
@@ -93,7 +105,8 @@ const followUps = computed(() => {
       out.push({ label: t })
     }
   }
-  return out
+  // Entries such as {type: none} without a title would render an empty <li>.
+  return out.filter((f) => f.label.trim())
 })
 
 const today = new Date()
@@ -236,14 +249,14 @@ const feedbackEntryId = computed(() => {
       <p v-if="done">Please also consider filling out the feedback form below!</p>
     </section>
 
-    <section v-if="fm.key_points" class="gtn-footer-sec">
+    <section v-if="keyPoints.length" class="gtn-footer-sec">
       <div class="gtn-box">
         <div class="gtn-box-title">
           <i class="fa-solid fa-key" aria-hidden="true"></i><span>Key points</span>
         </div>
         <div class="gtn-box-body">
           <ul>
-            <li v-for="(k, i) in fm.key_points" :key="i" v-html="fmHtml(k)"></li>
+            <li v-for="(k, i) in keyPoints" :key="i" v-html="fmHtml(k)"></li>
           </ul>
         </div>
       </div>
@@ -265,7 +278,7 @@ const feedbackEntryId = computed(() => {
       <h2>Useful literature</h2>
       <p>
         Further information can be found
-        <a :href="`/training-material/topics/${fm.topic_name}/`">here</a>.
+        <a :href="`/training-material/topics/${adminTopic}/`">here</a>.
       </p>
     </section>
 
@@ -285,7 +298,7 @@ const feedbackEntryId = computed(() => {
       <dl>
         <template v-for="[term, def] in glossary" :key="term">
           <dt>{{ term }}</dt>
-          <dd>{{ def }}</dd>
+          <dd v-if="def">{{ def }}</dd>
         </template>
       </dl>
     </section>
@@ -335,7 +348,7 @@ const feedbackEntryId = computed(() => {
           <a :href="`https://www.youtube.com/watch?v=${r.youtube_id}`" target="_blank" rel="noopener">
             <img :src="`https://img.youtube.com/vi/${r.youtube_id}/hqdefault.jpg`" :alt="`Recording ${r.date || ''}`" loading="lazy" />
           </a>
-          <div class="gtn-recording-meta">
+          <div v-if="r.speakers?.length || r.captioners?.length || r.date || r.length || r.galaxy_version" class="gtn-recording-meta">
             <div v-if="r.speakers?.length">
               <i class="fa-solid fa-person-chalkboard" aria-hidden="true"></i>
               <ContributorChip v-for="id in r.speakers" :key="String(id)" :id="String(id)" small />
@@ -344,7 +357,7 @@ const feedbackEntryId = computed(() => {
               Captioners:
               <ContributorChip v-for="id in r.captioners" :key="String(id)" :id="String(id)" small />
             </div>
-            <p class="gtn-list-sub">
+            <p v-if="r.date || r.length || r.galaxy_version" class="gtn-list-sub">
               <span v-if="r.date">{{ r.date }}</span>
               <span v-if="r.length"> · {{ r.length }}</span>
               <span v-if="r.galaxy_version"> · Galaxy {{ r.galaxy_version }}</span>
@@ -368,7 +381,7 @@ const feedbackEntryId = computed(() => {
       <h2>Citing this Tutorial</h2>
       <ol>
         <li>
-          {{ authorNames.join(', ') }}, {{ today.getFullYear() }}
+          <template v-if="authorNames.length">{{ authorNames.join(', ') }}, </template>{{ today.getFullYear() }}
           <b>{{ fm.title }} (Galaxy Training Materials)</b>.
           <a :href="citationUrl">{{ citationUrl }}</a> Online; accessed {{ today.toDateString() }}
         </li>

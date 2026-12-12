@@ -9,7 +9,14 @@ import { resolveRequirements, fmHtml } from '../utils'
 const { frontmatter } = useData()
 const fm = computed(() => frontmatter.value as Record<string, any>)
 
-const requirements = computed(() => resolveRequirements(fm.value.requirements, gtn))
+const requirements = computed(() =>
+  resolveRequirements(fm.value.requirements, gtn).filter((r) => r.label?.trim()),
+)
+const tagList = computed(() =>
+  (Array.isArray(fm.value.tags) ? fm.value.tags : [])
+    .map((t: any) => String(t ?? ''))
+    .filter((t: string) => t.trim()),
+)
 </script>
 
 <template>
@@ -20,8 +27,8 @@ const requirements = computed(() => resolveRequirements(fm.value.requirements, g
       <abbr title="Persistent URL">PURL</abbr>:
       <a :href="`https://gxy.io/GTN:${fm.short_id}`">https://gxy.io/GTN:{{ fm.short_id }}</a>
     </p>
-    <p v-if="fm.tags?.length" class="gtn-news-tags">
-      <TagChip v-for="t in fm.tags" :key="t" :tag="t" />
+    <p v-if="tagList.length" class="gtn-news-tags">
+      <TagChip v-for="t in tagList" :key="t" :tag="t" />
     </p>
     <div v-if="gtn.meta?.whatIsPathway?.text" class="gtn-box gtn-box-agenda">
       <div class="gtn-box-title">
@@ -32,7 +39,7 @@ const requirements = computed(() => resolveRequirements(fm.value.requirements, g
         <p>{{ gtn.meta.whatIsPathway.text }}</p>
       </div>
     </div>
-    <p v-if="fm.description" class="gtn-pathway-desc" v-html="fmHtml(fm.description)"></p>
+    <p v-if="fm.description && String(fm.description).trim()" class="gtn-pathway-desc" v-html="fmHtml(fm.description)"></p>
     <div v-if="requirements.length">
       <h2 id="requirements">Requirements</h2>
       <p>Before diving into this learning pathway, we recommend you to have a look at:</p>

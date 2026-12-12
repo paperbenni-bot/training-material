@@ -8,7 +8,7 @@ import ContributorChip from './ContributorChip.vue'
 const { frontmatter, page } = useData()
 const fm = computed(() => frontmatter.value as Record<string, any>)
 
-import { fmtDate as fmt, fmtRange, fmHtml } from '../utils'
+import { fmtDate as fmt, fmtRange, fmHtml, hallOfFameLink } from '../utils'
 const range = computed(() => fmtRange(fm.value.date_start ? String(fm.value.date_start).slice(0, 10) : '', fm.value.date_end ? String(fm.value.date_end).slice(0, 10) : undefined))
 const modeLabel = computed(() => {
   const m = String(fm.value.mode || '')
@@ -38,27 +38,56 @@ const calLink = (kind: string) => {
     return `https://outlook.live.com/calendar/0/deeplink/compose?body=${details}&enddt=${end}&location=${loc}&path=%2Fcalendar%2Faction%2Fcompose&rru=addevent&startdt=${start}&subject=${name}`
   return `https://outlook.office.com/calendar/0/deeplink/compose/?body=${details}&enddt=${end}&location=${loc}&path=%2fcalendar%2faction%2fcompose&rru=addevent&startdt=${start}&subject=${name}&allday=true`
 }
-const organisers = computed(() => fm.value.contributions?.authorship || fm.value.contributors || [])
+const normIds = (v: any): string[] =>
+  (Array.isArray(v) ? v : v == null ? [] : [v])
+    .map((x: any) => String(typeof x === 'object' ? x?.userid ?? x?.id ?? '' : x).trim())
+    .filter(Boolean)
+// People may be listed under the legacy authorship/contributors keys
+// and/or the explicit organisers/instructors keys (the old event layout
+// shows labelled Organiser(s)/Instructor(s) rows). Reading only
+// authorship hid everyone — and, nested below, the funding badges —
+// on events using the explicit keys.
+const orgRows = computed(() => {
+  const c = fm.value.contributions || {}
+  const rows: { label: string; ids: string[] }[] = []
+  const legacy = normIds(c.authorship || fm.value.contributors)
+  if (legacy.length) rows.push({ label: '', ids: legacy })
+  const organisers = normIds(c.organisers)
+  if (organisers.length) rows.push({ label: 'Organiser(s)', ids: organisers })
+  const instructors = normIds(c.instructors)
+  if (instructors.length) rows.push({ label: 'Instructor(s)', ids: instructors })
+  return rows
+})
 const funding = computed(() => {
   const ids = fm.value.contributions?.funding
   if (!Array.isArray(ids)) return []
   return ids
     .map((id: any) => {
-      const s = String(id)
+      const s = String(id).trim()
+      if (!s) return null
       const hit =
         gtn.funders.find((f: any) => f.id === s) ||
         Object.values(gtn.contributors).find((c: any) => c.id.toLowerCase() === s.toLowerCase())
-      return hit ? { id: s, name: (hit as any).name || s, avatar: (hit as any).avatar || (hit as any).avatarUrl } : { id: s, name: s }
+      return hit ? { id: s, name: (hit as any).name || s, avatar: (hit as any).avatar || (hit as any).avatarUrl, url: (hit as any).url } : { id: s, name: s }
     })
     .filter(Boolean)
 })
+const hasMeta = computed(
+  () =>
+    !!range.value ||
+    !!locationLabel.value ||
+    !!fm.value.cost ||
+    !!fm.value.registration?.link ||
+    !!fm.value.contact_email ||
+    !!fm.value.date_start,
+)
 </script>
 
 <template>
   <div class="gtn-event-header vp-doc">
     <h1>{{ fm.title }}</h1>
     <p v-if="modeLabel" class="gtn-event-mode">{{ modeLabel }}</p>
-    <p v-if="fm.description" class="gtn-event-desc" v-html="fmHtml(fm.description)"></p>
+    <p v-if="fm.description && String(fm.description).trim()" class="gtn-event-desc" v-html="fmHtml(fm.description)"></p>
 
     <div v-if="fm.status === 'wip'" class="gtn-alert gtn-alert-warning">
       <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
@@ -71,14 +100,14 @@ const funding = computed(() => {
       <a class="gtn-btn" :href="fm.external">Course Page</a>
     </div>
 
-    <div class="gtn-event-meta">
+    <div v-if="hasMeta" class="gtn-event-meta">
       <p v-if="range"><i class="fa-regular fa-calendar" aria-hidden="true"></i> {{ range }}</p>
       <p v-if="locationLabel"><i class="fa-solid fa-location-dot" aria-hidden="true"></i> {{ locationLabel }}</p>
       <p v-if="fm.cost"><i class="fa-solid fa-tag" aria-hidden="true"></i> Cost: {{ fm.cost }}</p>
       <p v-if="fm.registration?.link">
         <i class="fa-solid fa-marker" aria-hidden="true"></i>
         <a :href="fm.registration.link"><strong>Register here</strong></a>
-        <span v-if="fm.registration.deadline"> (deadline: {{ fmt(fm.registration.deadline) }})</span>
+        <span v-if="fmt(fm.registration.deadline)"> (deadline: {{ fmt(fm.registration.deadline) }})</span>
       </p>
       <p v-if="fm.contact_email">
         <i class="fa-solid fa-envelope" aria-hidden="true"></i>
@@ -92,14 +121,17 @@ const funding = computed(() => {
       </p>
     </div>
 
-    <div v-if="organisers.length" class="gtn-event-orgs">
-      <h3>Organisers &amp; Instructors</h3>
-      <p>This event is brought to you by:</p>
-      <p>
-        <ContributorChip v-for="id in organisers" :key="String(id)" :id="String(typeof id === 'object' ? (id as any).userid ?? id : id)" />
-      </p>
+    <div v-if="orgRows.length || funding.length" class="gtn-event-orgs">
+      <template v-if="orgRows.length">
+        <h3>Organisers &amp; Instructors</h3>
+        <p>This event is brought to you by:</p>
+        <p v-for="row in orgRows" :key="row.label || row.ids.join(',')">
+          <strong v-if="row.label">{{ row.label }}</strong>
+          <ContributorChip v-for="id in row.ids" :key="id" :id="id" />
+        </p>
+      </template>
       <div v-if="funding.length" class="gtn-funder-badges">
-        <a v-for="f in funding" :key="f.id" class="gtn-funder-badge" :href="`/training-material/hall-of-fame/${f.id}/`">
+        <a v-for="f in funding" :key="f.id" class="gtn-funder-badge" :href="f.url || hallOfFameLink(gtn, f.id)">
           <img v-if="f.avatar" :src="f.avatar" :alt="f.name" loading="lazy" />
           <span><strong>{{ f.name }}</strong></span>
         </a>

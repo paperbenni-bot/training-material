@@ -20,7 +20,16 @@ const dateLabel = computed(() => {
     year: 'numeric',
   })
 })
-const authors = computed(() => fm.value.contributions?.authorship || [])
+const authors = computed(() =>
+  (Array.isArray(fm.value.contributions?.authorship) ? fm.value.contributions.authorship : [])
+    .map((id: any) => String(typeof id === 'object' ? id?.userid ?? id?.id ?? '' : id).trim())
+    .filter(Boolean),
+)
+const tagList = computed(() =>
+  (Array.isArray(fm.value.tags) ? fm.value.tags : [])
+    .map((t: any) => String(t ?? ''))
+    .filter((t: string) => t.trim()),
+)
 </script>
 
 <template>
@@ -28,16 +37,11 @@ const authors = computed(() => fm.value.contributions?.authorship || [])
     <h1>{{ fm.title }}</h1>
     <img v-if="cover" class="gtn-news-cover" :src="cover" :alt="fm.coveralt || fm.title" />
     <p v-if="authors.length || dateLabel" class="gtn-news-meta">
-      <ContributorChip
-        v-for="id in authors"
-        :key="String(id)"
-        :id="String(typeof id === 'object' ? (id as any).userid ?? id : id)"
-        small
-      />
+      <ContributorChip v-for="id in authors" :key="id" :id="id" small />
       <span v-if="dateLabel" class="gtn-list-date">{{ dateLabel }}</span>
     </p>
-    <p v-if="fm.tags?.length" class="gtn-news-tags">
-      <TagChip v-for="t in fm.tags" :key="t" :tag="t" />
+    <p v-if="tagList.length" class="gtn-news-tags">
+      <TagChip v-for="t in tagList" :key="t" :tag="t" />
     </p>
   </div>
 </template>

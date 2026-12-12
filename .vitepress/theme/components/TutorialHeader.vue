@@ -11,8 +11,19 @@ const fm = computed(() => frontmatter.value as Record<string, any>)
 
 const rawIds = (list: any) =>
   (Array.isArray(list) ? list : [list])
-    .map((x: any) => String(typeof x === 'object' ? x?.userid ?? x?.id ?? '' : x))
+    .map((x: any) => String(typeof x === 'object' ? x?.userid ?? x?.id ?? '' : x).trim())
     .filter(Boolean)
+// Frontmatter lists may be present but empty (e.g. `questions: []`) or
+// contain only blank entries — those must not render a bare label above
+// an empty <ul>.
+const textList = (v: any): string[] =>
+  (Array.isArray(v) ? v : v == null ? [] : [v])
+    .map((x: any) => String(x ?? ''))
+    .filter((x: string) => x.replace(/<[^>]*>/g, '').trim())
+const questions = computed(() => textList(fm.value.questions))
+const objectives = computed(() => textList(fm.value.objectives))
+const keyPoints = computed(() => textList(fm.value.key_points))
+const tagList = computed(() => textList(fm.value.tags))
 const authors = computed(() => rawIds(fm.value.contributions?.authorship || fm.value.contributors || []))
 const otherContributors = computed(() => {
   const authorIds = new Set(authors.value.map((a: string) => a.toLowerCase()))
@@ -46,10 +57,12 @@ const roleRows = computed(() => {
   }).filter((r) => r.ids.length)
 })
 
-const requirements = computed(() => [
-  ...resolveRequirements(fm.value.requirements, gtn),
-  ...resolveRequirements(gtn.topics[fm.value.topic_name]?.requirements, gtn),
-])
+const requirements = computed(() =>
+  [
+    ...resolveRequirements(fm.value.requirements, gtn),
+    ...resolveRequirements(gtn.topics[fm.value.topic_name]?.requirements, gtn),
+  ].filter((r) => r.label?.trim()),
+)
 
 const timeLabel = computed(() => {
   const t = fm.value.time_estimation
@@ -101,12 +114,18 @@ const topic = computed(() => gtn.topics[fm.value.topic_name])
 const showServers = computed(
   () => topic.value && (topic.value.type === 'use' || topic.value.type === 'basics' || topic.value.docker_image),
 )
+// The servers <details> is only worth rendering when it has content
+// (a Docker image line and/or at least one server); otherwise it would
+// show its summary above an empty list.
+const hasServerContent = computed(
+  () => !!topic.value?.docker_image || !!(gtn.servers && gtn.servers.length),
+)
 // Hide the whole Supporting Materials block when there is nothing to
 // offer (no slides/Zenodo/FAQs/notebook/workflows/servers) — the old
 // layout renders the bare header there, which reads as broken.
 const hasSupport = computed(
   () =>
-    !!showServers.value ||
+    (!!showServers.value && hasServerContent.value) ||
     !!fm.value.gtn_has_slides ||
     !!fm.value.zenodo_link ||
     !!fm.value.gtn_has_faqs ||
@@ -185,25 +204,25 @@ const rating = computed(() => {
       <ContributorChip v-for="id in otherContributors" :key="id" :id="id" />
     </p>
 
-    <div v-if="fm.questions || fm.objectives || fm.key_points" class="gtn-overview">
-      <div v-if="fm.questions" class="gtn-overview-block">
+    <div v-if="questions.length || objectives.length || keyPoints.length" class="gtn-overview">
+      <div v-if="questions.length" class="gtn-overview-block">
         <strong><i class="fa-solid fa-circle-question" aria-hidden="true"></i> Questions</strong>
-        <ul><li v-for="(q, i) in fm.questions" :key="i" v-html="fmHtml(q)"></li></ul>
+        <ul><li v-for="(q, i) in questions" :key="i" v-html="fmHtml(q)"></li></ul>
       </div>
-      <div v-if="fm.objectives" class="gtn-overview-block">
+      <div v-if="objectives.length" class="gtn-overview-block">
         <strong><i class="fa-solid fa-bullseye" aria-hidden="true"></i> Objectives</strong>
-        <ul><li v-for="(o, i) in fm.objectives" :key="i" v-html="fmHtml(o)"></li></ul>
+        <ul><li v-for="(o, i) in objectives" :key="i" v-html="fmHtml(o)"></li></ul>
       </div>
-      <div v-if="fm.key_points" class="gtn-overview-block">
+      <div v-if="keyPoints.length" class="gtn-overview-block">
         <strong><i class="fa-solid fa-key" aria-hidden="true"></i> Key points</strong>
-        <ul><li v-for="(k, i) in fm.key_points" :key="i" v-html="fmHtml(k)"></li></ul>
+        <ul><li v-for="(k, i) in keyPoints" :key="i" v-html="fmHtml(k)"></li></ul>
       </div>
     </div>
 
-    <p class="gtn-meta">
+    <p v-if="timeLabel || fm.level || tagList.length" class="gtn-meta">
       <span v-if="timeLabel"><i class="fa-regular fa-clock" aria-hidden="true"></i> {{ timeLabel }}　</span>
       <span v-if="fm.level"><i class="fa-solid fa-graduation-cap" aria-hidden="true"></i> Level: {{ fm.level }}　</span>
-      <span v-if="fm.tags"><i class="fa-solid fa-tag" aria-hidden="true"></i> {{ (fm.tags as any[]).join(', ') }}</span>
+      <span v-if="tagList.length"><i class="fa-solid fa-tag" aria-hidden="true"></i> {{ tagList.join(', ') }}</span>
     </p>
 
     <div v-if="requirements.length" class="gtn-overview-block">
@@ -245,7 +264,7 @@ const rating = computed(() => {
           </template>
         </span>
       </span>
-      <details v-if="showServers" class="gtn-servers">
+      <details v-if="showServers && hasServerContent" class="gtn-servers">
         <summary><i class="fa-solid fa-server" aria-hidden="true"></i> Run this tutorial in Galaxy</summary>
         <p v-if="topic?.docker_image">
           Docker image: <code>{{ topic.docker_image }}</code>

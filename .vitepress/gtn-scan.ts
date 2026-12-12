@@ -886,7 +886,7 @@ export function scanSite(root: string): GtnData {
           ? `/training-material${baseRel}/faqs/`
           : undefined,
         recordingsLink: hasTutorial && (fm.recordings?.length || fm.slide_recordings?.length)
-          ? `/training-material${baseRel}/tutorial.html#recordings`
+          ? `/training-material${baseRel}/recordings/`
           : undefined,
         workflowLinks: wfNames?.length
           ? wfNames.map((w) => `/training-material${baseRel}/workflows/${w}`)

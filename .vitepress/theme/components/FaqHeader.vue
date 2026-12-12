@@ -22,7 +22,12 @@ const crumbs = computed(() => {
   }
   return out
 })
-const people = computed(() => fm.value.contributors || fm.value.contributions?.authorship || [])
+const people = computed(() => {
+  const list = fm.value.contributors || fm.value.contributions?.authorship || []
+  return (Array.isArray(list) ? list : [list])
+    .map((id: any) => String(typeof id === 'object' ? id?.userid ?? id?.id ?? '' : id).trim())
+    .filter(Boolean)
+})
 const isFaqPage = computed(
   () => String(fm.value.gtn_layout || fm.value.layout || '') === 'faq-page',
 )
@@ -39,14 +44,10 @@ const heading = computed(() => (isFaqPage.value ? 'Frequently Asked Questions' :
       <span> › FAQ</span>
     </nav>
     <h1>{{ heading }}</h1>
-    <p v-if="fm.description" class="gtn-faq-desc"><i>{{ fm.description }}</i></p>
+    <p v-if="fm.description && String(fm.description).trim()" class="gtn-faq-desc"><i>{{ fm.description }}</i></p>
     <p v-if="people.length">
       Authors:
-      <ContributorChip
-        v-for="id in people"
-        :key="String(id)"
-        :id="String(typeof id === 'object' ? (id as any).userid ?? id : id)"
-      />
+      <ContributorChip v-for="id in people" :key="id" :id="id" />
     </p>
     <hr />
   </div>

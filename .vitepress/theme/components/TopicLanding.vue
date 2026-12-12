@@ -11,35 +11,90 @@ const props = defineProps<{ topicName: string }>()
 const topic = computed(() => gtn.topics[props.topicName])
 const tutorials = computed(() => gtn.tutorialsByTopic[props.topicName] || [])
 
+// Community/tag-based topics (e.g. de.NBI) own no tutorials directly:
+// their subtopics list cross-topic tutorials in
+// subtopics[].crosstopic_tutorials. Resolve those lite records so the
+// Material table is populated instead of empty.
+const crosstopicTutorials = computed(() => {
+  const seen = new Set(tutorials.value.map((t: any) => `${t.topic}/${t.slug}`))
+  const out: any[] = []
+  for (const s of topic.value?.subtopics || []) {
+    for (const c of s.crosstopic_tutorials || []) {
+      const lite = ((gtn.tutorialsByTopic[c.topic] || []) as any[]).find(
+        (x: any) => x.slug === c.tutorial,
+      )
+      const key = lite ? `${lite.topic}/${lite.slug}` : ''
+      if (lite && !seen.has(key)) {
+        seen.add(key)
+        out.push({ ...lite, _crosstopicSubtopic: s.id })
+      }
+    }
+  }
+  return out
+})
+const allTutorials = computed(() => [...tutorials.value, ...crosstopicTutorials.value])
+
 const groups = computed(() => {
   const subs = topic.value?.subtopics || []
   const out: { id: string; title: string; description?: string; items: any[] }[] = []
   const used = new Set<string>()
   for (const s of subs) {
-    const items = tutorials.value.filter((t: any) => t.subtopic === s.id)
-    items.forEach((t: any) => used.add(t.slug))
+    const items = [
+      ...tutorials.value.filter((t: any) => t.subtopic === s.id),
+      ...crosstopicTutorials.value.filter((t: any) => t._crosstopicSubtopic === s.id),
+    ]
+    items.forEach((t: any) => used.add(`${t.topic}/${t.slug}`))
     if (items.length) out.push({ id: s.id, title: s.title, description: s.description, items })
   }
-  const rest = tutorials.value.filter((t: any) => !used.has(t.slug))
+  const rest = allTutorials.value.filter((t: any) => !used.has(`${t.topic}/${t.slug}`))
   if (rest.length) out.push({ id: '_other', title: subs.length ? 'All tutorials' : 'Tutorials', items: rest })
   return out
 })
 
-const requirements = computed(() => resolveRequirements(topic.value?.requirements, gtn))
+const requirements = computed(() =>
+  resolveRequirements(topic.value?.requirements, gtn).filter((r) => r.label?.trim()),
+)
 
 const pathways = computed(() =>
   gtn.pathways.filter((p: any) => (p.topics || []).includes(props.topicName)),
 )
 
+// CTA entries with neither text/detail nor a link would render an
+// empty box / empty button.
+const communityCtas = computed(() =>
+  (topic.value?.community_ctas || []).filter(
+    (cta: any) =>
+      (cta.description && String(cta.description).trim()) || (cta.link && String(cta.link).trim()),
+  ),
+)
+const learningPathCtas = computed(() =>
+  (topic.value?.learning_path_ctas || []).filter(
+    (cta: any) => String(cta?.[0] ?? '').trim() && String(cta?.[1] ?? '').trim(),
+  ),
+)
+const boardIds = computed(() =>
+  (topic.value?.editorial_board || []).map((id: any) => String(id)).filter((id: string) => id.trim()),
+)
+const referencesList = computed(() =>
+  (topic.value?.references_list || []).filter(
+    (r: any) => r.url || String(r.authors ?? '').trim() || String(r.title ?? '').trim(),
+  ),
+)
+
 const topicContributors = computed(() => {
-  const counts = new Map<string, number>()
-  for (const tuts of Object.values(gtn.byContributor) as any[][]) {
-    for (const t of tuts) if (t.topic === props.topicName) counts.set(t.link, 0)
-  }
-  // count via byContributor entries for this topic
+  // Count via byContributor entries for tutorials shown on this page
+  // (own tutorials plus resolved cross-topic ones). byContributor
+  // links carry the /training-material base prefix that lite-record
+  // links lack, so normalise before comparing.
+  const norm = (s: any) => String(s ?? '').replace(/^\/training-material/, '')
+  const links = new Set(
+    allTutorials.value.flatMap((t: any) => [t.link, t.absLink].filter(Boolean).map(norm)),
+  )
   const byId = new Map<string, number>()
   for (const [id, tuts] of Object.entries(gtn.byContributor) as any) {
-    const n = (tuts as any[]).filter((t: any) => t.topic === props.topicName).length
+    const n = (tuts as any[]).filter(
+      (t: any) => links.has(norm(t.link)) || t.topic === props.topicName,
+    ).length
     if (n) byId.set(id, n)
   }
   return [...byId.entries()]
@@ -49,7 +104,7 @@ const topicContributors = computed(() => {
 
 const funders = computed(() => {
   const ids = new Set<string>()
-  for (const t of tutorials.value) for (const f of (t as any).funding || []) ids.add(String(f))
+  for (const t of allTutorials.value) for (const f of (t as any).funding || []) ids.add(String(f))
   return [...ids]
     .map((id) => {
       const hit =
@@ -68,6 +123,9 @@ const iconClass = (iconKey?: string) => {
   return cls ? `fa ${cls}`.replace('fa fa-', 'fa-solid fa-') : 'fa-solid fa-arrow-right'
 }
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+// The sparse-checkout hint below is a developer diagnostic; end
+// visitors should simply not see an empty Material section.
+const isDev = import.meta.env.DEV
 </script>
 
 <template>
@@ -78,8 +136,8 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
       <i class="fa-brands fa-docker" aria-hidden="true"></i> Docker image: <code>{{ topic.docker_image }}</code>
     </p>
 
-    <div v-if="topic.community_ctas?.length" class="gtn-cta-row">
-      <div v-for="(cta, i) in topic.community_ctas" :key="i" class="gtn-cta-box">
+    <div v-if="communityCtas.length" class="gtn-cta-row">
+      <div v-for="(cta, i) in communityCtas" :key="i" class="gtn-cta-box">
         <p v-if="cta.description" v-html="cta.description"></p>
         <a v-if="cta.link" class="gtn-btn" :class="{ 'gtn-btn-alt': !cta.primary_color }" :href="cta.link">
           <i :class="iconClass(cta.icon)" aria-hidden="true"></i> {{ cta.link_text || 'Learn more' }}
@@ -107,18 +165,18 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
       </div>
     </template>
 
-    <div v-if="topic.learning_path_cta" class="gtn-cta">
+    <div v-if="topic.learning_path_cta && String(topic.learning_path_cta).trim()" class="gtn-cta">
       <h3>Not sure where to start?</h3>
       <p>
         Try the {{ topic.title }} Learning Pathway!
         <a class="gtn-btn" :href="`/training-material/learning-pathways/${topic.learning_path_cta}.html`">Start Learning</a>
       </p>
     </div>
-    <div v-if="topic.learning_path_ctas?.length" class="gtn-cta">
+    <div v-if="learningPathCtas.length" class="gtn-cta">
       <h3>Not sure where to start?</h3>
       <p>
         Try a {{ topic.title }} Learning Pathway!
-        <template v-for="cta in topic.learning_path_ctas" :key="cta[1]">
+        <template v-for="cta in learningPathCtas" :key="cta[1]">
           <a class="gtn-btn" :href="`/training-material/learning-pathways/${cta[1]}.html`">{{ cta[0] }}</a>
         </template>
       </p>
@@ -133,8 +191,8 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
       </div>
     </div>
 
-    <h2 id="material">Material</h2>
-    <p v-if="!tutorials.length" class="gtn-topic-empty">
+    <h2 v-if="groups.length" id="material">Material</h2>
+    <p v-if="!groups.length && isDev" class="gtn-topic-empty">
       No tutorials materialized in this checkout (sparse clone?). Add the topic to your sparse patterns to include them.
     </p>
 
@@ -172,7 +230,7 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
                 <span v-else class="gtn-table-dash">—</span>
               </td>
               <td>
-                <a v-if="t.recordings" class="gtn-icon-btn" :href="t.recordingsLink || (t.absLink || '/training-material' + t.link) + '#recordings'" title="Recordings" aria-label="Recordings">
+                <a v-if="t.recordings" class="gtn-icon-btn" :href="t.recordingsLink || (t.absLink || '/training-material' + t.link).replace(/\/tutorial\.html$/, '/recordings/')" title="Recordings" aria-label="Recordings">
                   <i class="fa-solid fa-video" aria-hidden="true"></i>
                 </a>
                 <span v-else class="gtn-table-dash">—</span>
@@ -233,11 +291,11 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
       </p>
     </template>
 
-    <template v-if="topic.editorial_board?.length">
+    <template v-if="boardIds.length">
       <h2 id="editorial-board">Editorial Board</h2>
       <p>This material is reviewed by our Editorial Board:</p>
       <p>
-        <ContributorChip v-for="id in topic.editorial_board" :key="String(id)" :id="String(id)" />
+        <ContributorChip v-for="id in boardIds" :key="id" :id="id" />
       </p>
       <p v-if="!topic.tag_based">
         Are you on the editorial board or want to help out with this topic? View the
@@ -246,12 +304,13 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
       </p>
     </template>
 
-    <h2 id="contributors">Contributors</h2>
-    <p>This material was contributed to by:</p>
-    <p>
-      <ContributorChip v-for="c in topicContributors" :key="c.id" :id="c.id" />
-      <span v-if="!topicContributors.length">—</span>
-    </p>
+    <template v-if="topicContributors.length">
+      <h2 id="contributors">Contributors</h2>
+      <p>This material was contributed to by:</p>
+      <p>
+        <ContributorChip v-for="c in topicContributors" :key="c.id" :id="c.id" />
+      </p>
+    </template>
 
     <template v-if="funders.length">
       <h2 id="funding">Funding</h2>
@@ -267,10 +326,10 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
       </div>
     </template>
 
-    <template v-if="topic.references_list?.length">
+    <template v-if="referencesList.length">
       <h2 id="references">References</h2>
       <ul>
-        <li v-for="(r, i) in topic.references_list" :key="i">
+        <li v-for="(r, i) in referencesList" :key="i">
           <template v-if="r.url"><a :href="r.url">{{ r.authors }}<span v-if="r.year"> ({{ r.year }})</span>. {{ r.title }}</a></template>
           <template v-else>{{ r.authors }}<span v-if="r.year"> ({{ r.year }})</span>. {{ r.title }}</template>
         </li>

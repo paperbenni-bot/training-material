@@ -134,7 +134,7 @@ export function resolveRequirements(list: any, gtn: any): ResolvedRequirement[] 
         }
       }
     } else if (r?.type === 'none') {
-      out.push({ label: String(r.title || '') })
+      if (r.title) out.push({ label: String(r.title) })
     } else if (r?.title) {
       out.push({ label: String(r.title), href: r.url })
     }

@@ -69,30 +69,38 @@ const sections = computed(() =>
   ((fm.value.pathway || []) as any[]).map((sec: any) => {
     const tuts = ((sec.tutorials || []) as any[]).map(pathwayEntry).filter(Boolean)
     const total = tuts.reduce((n: number, t: any) => n + parseMinutes(t.time_estimation), 0)
-    const objectives =
+    const objectives = (
       sec.learning_objectives ||
       tuts.flatMap((t: any) => (t.objectives as string[] | undefined) || [])
+    ).filter((o: any) => String(o ?? '').replace(/<[^>]*>/g, '').trim())
     return { section: String(sec.section || ''), description: sec.description ? String(sec.description) : '', tuts, total, objectives }
   }),
+)
+
+const boardIds = computed(() =>
+  (Array.isArray(fm.value.editorial_board) ? fm.value.editorial_board : [])
+    .map((id: any) => String(id ?? ''))
+    .filter((id: string) => id.trim()),
 )
 
 const funders = computed(() => {
   const ids = fm.value.funding
   if (!Array.isArray(ids)) return []
   return ids.map((id: any) => {
-    const s = String(id)
+    const s = String(id).trim()
+    if (!s) return null
     const hit =
       gtn.funders.find((f: any) => f.id === s) ||
       Object.values(gtn.contributors).find((c: any) => c.id.toLowerCase() === s.toLowerCase())
     return hit ? { id: s, name: (hit as any).name || s, avatar: (hit as any).avatar || (hit as any).avatarUrl, url: (hit as any).url } : { id: s, name: s }
-  })
+  }).filter(Boolean)
 })
 </script>
 
 <template>
   <div class="gtn-pathway-sections vp-doc">
     <template v-for="(sec, si) in sections" :key="si">
-      <h3 :id="'st-' + sec.section.toLowerCase().replace(/[^a-z0-9]+/g, '-')">{{ sec.section }}</h3>
+      <h3 v-if="sec.section.trim()" :id="'st-' + sec.section.toLowerCase().replace(/[^a-z0-9]+/g, '-')">{{ sec.section }}</h3>
       <p v-if="sec.description" v-html="fmHtml(sec.description)"></p>
       <p v-if="sec.total"><strong><i class="fa-regular fa-clock" aria-hidden="true"></i> Time estimation:</strong> {{ fmtDuration(sec.total) }}</p>
       <details v-if="sec.objectives.length">
@@ -101,7 +109,9 @@ const funders = computed(() => {
           <li v-for="(lo, i) in sec.objectives" :key="i" v-html="fmHtml(lo)"></li>
         </ul>
       </details>
-      <div class="gtn-tut-table-wrap">
+      <!-- Sections may legitimately have no tutorials (e.g. a cancelled
+           module in io2); a header-only table would read as broken. -->
+      <div v-if="sec.tuts.length" class="gtn-tut-table-wrap">
         <table class="gtn-tut-table">
           <thead>
             <tr><th>Lesson</th><th>Slides</th><th>Hands-on</th><th>Recordings</th></tr>
@@ -141,7 +151,7 @@ const funders = computed(() => {
                 <a
                   v-if="t.recordings"
                   class="gtn-icon-btn"
-                  :href="t.recordingsLink || (t.href ? t.href + '#recordings' : undefined)"
+                  :href="t.recordingsLink || (t.href ? t.href.replace(/\/tutorial\.html$/, '/recordings/') : undefined)"
                   title="Recordings"
                   aria-label="Recordings"
                 >
@@ -155,11 +165,13 @@ const funders = computed(() => {
       </div>
     </template>
 
-    <h2 id="editorial-board">Editorial Board</h2>
-    <p>This material is reviewed by our Editorial Board:</p>
-    <p v-if="fm.editorial_board?.length">
-      <ContributorChip v-for="id in fm.editorial_board" :key="String(id)" :id="String(id)" />
-    </p>
+    <template v-if="boardIds.length">
+      <h2 id="editorial-board">Editorial Board</h2>
+      <p>This material is reviewed by our Editorial Board:</p>
+      <p>
+        <ContributorChip v-for="id in boardIds" :key="id" :id="id" />
+      </p>
+    </template>
 
     <template v-if="funders.length">
       <h2 id="funding">Funding</h2>
