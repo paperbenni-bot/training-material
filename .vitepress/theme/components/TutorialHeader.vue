@@ -101,6 +101,18 @@ const topic = computed(() => gtn.topics[fm.value.topic_name])
 const showServers = computed(
   () => topic.value && (topic.value.type === 'use' || topic.value.type === 'basics' || topic.value.docker_image),
 )
+// Hide the whole Supporting Materials block when there is nothing to
+// offer (no slides/Zenodo/FAQs/notebook/workflows/servers) — the old
+// layout renders the bare header there, which reads as broken.
+const hasSupport = computed(
+  () =>
+    !!showServers.value ||
+    !!fm.value.gtn_has_slides ||
+    !!fm.value.zenodo_link ||
+    !!fm.value.gtn_has_faqs ||
+    !!fm.value.notebook ||
+    !!(fm.value.gtn_workflows && fm.value.gtn_workflows.length),
+)
 const revisionUrl = computed(
   () =>
     'https://github.com/galaxyproject/training-material/commits/main/' +
@@ -211,7 +223,7 @@ const rating = computed(() => {
       </template>
     </p>
 
-    <div class="gtn-support">
+    <div v-if="hasSupport" class="gtn-support">
       <strong>Supporting Materials:</strong>
       <span class="gtn-support-btns">
         <a v-if="fm.gtn_has_slides" class="gtn-btn gtn-btn-alt" :href="lite?.slidesLink || `/training-material/${dirPath}slides.html`" target="_blank">
