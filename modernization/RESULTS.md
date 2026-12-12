@@ -172,6 +172,37 @@ Notes:
   `git clone --filter=blob:none --no-checkout --sparse -b poc/modern-site …`.
 - Clean up with `git worktree remove --force ../gtn-sparse`.
 
+## Publishing the alpha preview (GitHub Pages)
+
+Live at <https://paperbenni-bot.github.io/training-material/>
+(repo: `paperbenni-bot/training-material`, created by the
+paperbenni-bot account; the repo name must be `training-material`
+so the project-Pages URL matches the `/training-material/` base).
+
+The publish repo is a **single-commit snapshot** of this repo's
+`poc/modern-site` HEAD (no upstream history), refreshed by
+re-exporting and pushing a new snapshot commit:
+
+```bash
+rm -rf /tmp/gtn-publish && mkdir /tmp/gtn-publish
+git archive HEAD | tar -x -C /tmp/gtn-publish
+cd /tmp/gtn-publish
+rm -rf .github/workflows && mkdir -p .github/workflows
+# add the VitePress+Bun Pages deploy workflow (see the published repo)
+git init -b main
+git config user.name "paperbenni-bot"
+git config user.email "paperbenni-bot@gmx.de"
+git add -A && git commit -m "alpha snapshot: VitePress migration preview"
+gh repo create paperbenni-bot/training-material --public --source=. --push  # first time only
+git push origin main  # subsequent snapshots
+```
+
+CI notes: `bun install --frozen-lockfile --ignore-scripts` (the
+transitive `canvas` native build fails on GitHub runners and is
+unused by this build), then `bun run build` (strict mode: missing
+`assets/` files fail the build) and Pages artifact deployment.
+Pages must be enabled once with `build_type=workflow` via the API.
+
 ## Run it
 
 ```bash

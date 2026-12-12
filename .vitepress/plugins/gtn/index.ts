@@ -1205,13 +1205,39 @@ export function copyAbsoluteAssetsPlugin(
   const xmlEsc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
   let isProd = false
+  let isSsr = false
+  let outDir = path.join(root, '.vitepress', 'dist')
+  // Copied .css files must NOT enter the Rollup bundle via emitFile:
+  // VitePress alpha links only the FIRST .css asset in bundle output
+  // as the page stylesheet (render.ts cssChunk), and a copied file
+  // (assets/css/bootstrap.min.css) sorts ahead of the generated
+  // assets/style.<hash>.css, leaving every built page unstyled (dev
+  // is unaffected: Vite injects CSS from JS modules). Defer CSS
+  // copies to closeBundle and write them to disk directly instead.
+  const deferredCss = new Map<string, string>()
   return {
     name: 'gtn-copy-assets',
     apply: 'build',
-    configResolved(config) {
+    configResolved(config: any) {
       isProd = config.mode === 'production'
+      isSsr = Boolean(config.build?.ssr)
+      if (!isSsr && config.build?.outDir) outDir = config.build.outDir
+    },
+    closeBundle() {
+      if (isSsr) return
+      for (const [clean, src] of deferredCss) {
+        try {
+          const dest = path.join(outDir, clean)
+          fs.mkdirSync(path.dirname(dest), { recursive: true })
+          fs.copyFileSync(src, dest)
+        } catch {}
+      }
     },
     generateBundle(_options: any, bundle: Record<string, any>) {
+      const emitCopy = (fileName: string, src: string) => {
+        if (/\.css$/i.test(fileName.split(/[?#]/)[0])) deferredCss.set(fileName.split(/[?#]/)[0], src)
+        else this.emitFile({ type: 'asset', fileName, source: fs.readFileSync(src) })
+      }
       // Production full builds must fail loudly on missing referenced
       // assets (sparse trees are a dev/subset workflow). Subset builds
       // (GTN_ONLY_TOPIC set) stay tolerant by design.
@@ -1223,7 +1249,7 @@ export function copyAbsoluteAssetsPlugin(
         const src = path.join(root, clean)
         try {
           if (fs.existsSync(src) && fs.statSync(src).isFile()) {
-            this.emitFile({ type: 'asset', fileName: clean, source: fs.readFileSync(src) })
+            emitCopy(clean, src)
           } else if (strict && !fs.existsSync(src)) {
             // Only real asset files count: absRefs also collects page
             // links (.html) and code-example fragments, which are not
@@ -1266,7 +1292,7 @@ export function copyAbsoluteAssetsPlugin(
           if (e.isDirectory()) walk(p, r)
           else if (e.isFile()) {
             try {
-              this.emitFile({ type: 'asset', fileName: r, source: fs.readFileSync(p) })
+              emitCopy(r, p)
             } catch {}
           }
         }
@@ -1788,8 +1814,7 @@ ${extraScripts}</body>
           if (has(a)) continue
           try {
             const src = path.join(root, a)
-            if (fs.existsSync(src) && fs.statSync(src).isFile())
-              this.emitFile({ type: 'asset', fileName: a, source: fs.readFileSync(src) })
+            if (fs.existsSync(src) && fs.statSync(src).isFile()) emitCopy(a, src)
           } catch {}
         }
         const ICON_FOR: Record<string, string> = {
