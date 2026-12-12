@@ -115,7 +115,6 @@ function buildFaqPageBody(
   let prevArea: string | undefined
   for (const q of sorted) {
     if (!started || q.area !== prevArea) {
-      if (started) parts.push('<br>')
       if (!q.area) {
         parts.push('<h3 id="tutorial-faqs"><a href="#tutorial-faqs">Tutorial Questions</a></h3>\n<hr>')
       } else {
@@ -132,7 +131,7 @@ function buildFaqPageBody(
   }
   if (relSlash.includes('/tutorials/')) {
     parts.push(
-      '<br>\n\n<h3 id="general-faqs"><a href="#general-faqs">General Questions</a></h3>\n<hr>',
+      '<h3 id="general-faqs"><a href="#general-faqs">General Questions</a></h3>\n<hr>',
       '<h4 class="faq-area"> Can\'t find one of the tools for this tutorial? <a href="/training-material/faqs/galaxy/tools_missing.html"><i class="fas fa-external-link-alt"></i></a> </h4>',
       '{% snippet faqs/galaxy/tools_missing.md %}',
       '<h4 class="faq-area"> Running into an error? <a href="/training-material/faqs/galaxy/analysis_troubleshooting.html"><i class="fas fa-external-link-alt"></i></a> </h4>',
@@ -142,8 +141,11 @@ function buildFaqPageBody(
   if (fm.cited) {
     parts.push('<h2 id="bibliography">References</h2>\n\n{% bibliography --cited %}')
   }
+  // NOTE: no <br>/<hr> raw HTML here — inside a markdown paragraph that
+  // nesting is invalid (<hr> closes the <p>), the browser re-parents it
+  // pre-hydration, and Vue drops the mismatched paragraph (buttons lost).
   parts.push(
-    '<br><br><hr>\n\n<h5>Still have questions?</h5>\n\n' +
+    '---\n\n<h5>Still have questions?</h5>\n\n' +
       '<a class="gtn-btn" href="https://gitter.im/Galaxy-Training-Network/Lobby" target="_blank" rel="noopener">Gitter Chat Support</a> ' +
       '<a class="gtn-btn gtn-btn-alt" href="https://help.galaxyproject.org" target="_blank" rel="noopener">Galaxy Help Forum</a>',
   )
