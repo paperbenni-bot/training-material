@@ -1,0 +1,28 @@
+{
+  "name": "galaxy-training-material",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev . --port 5173 --host 127.0.0.1",
+    "dev:topic": "GTN_ONLY_TOPIC=sequence-analysis vitepress dev . --port 5173 --host 127.0.0.1",
+    "build": "vitepress build .",
+    "build:topic": "GTN_ONLY_TOPIC=sequence-analysis vitepress build .",
+    "preview": "vitepress preview . --port 4173 --host 127.0.0.1",
+    "test": "bun test ./.vitepress/plugins/gtn/gtn.test.ts"
+  },
+  "dependencies": {
+    "@axe-core/cli": "^4.6.0",
+    "canvas": "v3.0.0-rc2",
+    "ffmpeg-static": "^4.4.0",
+    "hsluv": "^1.0.2",
+    "http-server": "^13.0.2",
+    "lunr": "^2.3.9",
+    "markdown-yaml-metadata-parser": "^3.0.0"
+  },
+  "devDependencies": {
+    "sass": "^1.109.0",
+    "vitepress": "2.0.0-alpha.21",
+    "vue": "^3.5.47",
+    "yaml": "^2.9.1"
+  }
+}

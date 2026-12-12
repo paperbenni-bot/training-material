@@ -1,0 +1,701 @@
+:root {
+  /* Galaxy brand palette (from assets/css/main.scss in the source repo):
+     brand navy #2c3143, link blue #0056b3, dark-mode link #7bf-ish. */
+  --gtn-navy: #2c3143;
+  --vp-c-brand-1: #0056b3;
+  --vp-c-brand-2: #0070d1;
+  --vp-c-brand-3: #6aa9e8;
+  --vp-c-brand-soft: rgba(0, 86, 179, 0.12);
+  /* VP alpha has no --vp-c-info-1; our info boxes use brand blue. */
+  --vp-c-info-1: var(--vp-c-brand-1);
+  --gtn-green-title: #14663f;
+  --gtn-success: #1e7e34;
+  --gtn-success-hover: #218838;
+  /* Hero name: navy-to-blue gradient in light mode (flat in dark). */
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, var(--gtn-navy), var(--vp-c-brand-1) 60%, var(--vp-c-brand-2));
+  /* VP button tokens default to brand-3 bg (too light for white text
+     in this palette) — anchor them to brand-1/2 instead. */
+  --vp-button-brand-bg: var(--vp-c-brand-1);
+  --vp-button-brand-hover-bg: var(--vp-c-brand-2);
+  /* Navbar uses the page background everywhere (incl. home, where VP
+     otherwise treats it as transparent over the hero). */
+  --vp-nav-home-bg-color: var(--vp-c-bg);
+}
+.dark {
+  /* One step lighter than VP default #98989f — fixes the
+     gray-on-gray feel of secondary text on dark surfaces. */
+  --vp-c-text-2: #a8a8b3;
+  --gtn-green-title: var(--vp-c-success-1);
+  --vp-c-brand-1: #5ea9ff;
+  --vp-c-brand-2: #7db8ff;
+  --vp-c-brand-3: #a8d0ff;
+  --vp-c-brand-soft: rgba(94, 169, 255, 0.16);
+  /* Light-blue brand buttons need dark text in dark mode. */
+  --vp-button-brand-text: #0b1e33;
+  --vp-button-brand-hover-text: #0b1e33;
+  --vp-button-brand-active-text: #0b1e33;
+  /* Flat brand name in dark (navy end would vanish on dark bg). */
+  --vp-home-hero-name-color: var(--vp-c-brand-1);
+  --vp-home-hero-name-background: transparent;
+}
+/* (Dark-mode brand-button text is handled by --vp-button-brand-*
+   tokens above; green buttons force white text where they override
+   the background — see .gtn-cta .gtn-btn and a.btn.btn-success.) */
+
+/* --- GTN boxes: styled with VitePress custom-block design tokens --- */
+.gtn-box {
+  --box-bg: var(--vp-custom-block-info-bg, var(--vp-c-bg-soft));
+  --box-border: var(--vp-custom-block-info-border, var(--vp-c-divider));
+  --box-title: var(--vp-custom-block-info-text);
+  border: 1px solid var(--box-border);
+  border-radius: 8px;
+  background: var(--box-bg);
+  margin: 1.25rem 0;
+  overflow: hidden;
+  font-size: var(--vp-custom-block-font-size);
+}
+.gtn-box-title {
+  font-weight: 600;
+  padding: 0.6rem 1rem;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  font-size: inherit;
+  font-family: inherit;
+  line-height: 1.5;
+  color: var(--box-title);
+  border: none;
+  background: transparent;
+}
+button.gtn-box-title { cursor: pointer; }
+.gtn-fold-icon { margin-left: auto; opacity: 0.65; }
+.gtn-box-body { padding: 0.35rem 1rem 0.8rem; color: var(--vp-c-text-1); }
+.gtn-box-body > :first-child { margin-top: 0.4rem; }
+/* Plain <pre> in a box has no language wrapper for VP to make
+   scrollable; without this wide lines are clipped by .gtn-box. */
+.gtn-box-body pre { overflow-x: auto; max-width: 100%; }
+
+/* GTN box palettes mapped onto VP custom-block tokens, following the
+   original GTN box colors (assets/css/main.scss): agenda/feedback/code
+   green, tip/comment pale yellow, warning salmon, hands-on brand blue,
+   overview/question/solution periwinkle-blue. */
+.gtn-box-tip, .gtn-box-comment {
+  --box-bg: var(--vp-custom-block-warning-bg);
+  --box-border: var(--vp-custom-block-warning-border);
+  --box-title: var(--vp-custom-block-warning-text);
+}
+.gtn-box-warning, .gtn-box-danger, .gtn-box-code-out {
+  --box-bg: var(--vp-custom-block-danger-bg);
+  --box-border: var(--vp-custom-block-danger-border);
+  --box-title: var(--vp-custom-block-danger-text);
+}
+/* VP's tip palette is brand-tinted in this version; GTN agenda/
+   feedback/code boxes are green — use success tokens directly. */
+.gtn-box-agenda, .gtn-box-feedback, .gtn-box-code-in {
+  --box-bg: var(--vp-c-success-soft);
+  --box-border: color-mix(in srgb, var(--vp-c-success-1) 38%, transparent);
+  --box-title: var(--gtn-green-title);
+}
+.gtn-box-overview, .gtn-box-question, .gtn-box-info, .gtn-box-quote, .gtn-box-matrix {
+  --box-bg: var(--vp-custom-block-info-bg);
+  --box-border: var(--vp-custom-block-info-border);
+  --box-title: var(--vp-custom-block-info-text);
+}
+/* Quote boxes carry the GTN navy rule (micro brand recurrence). */
+.gtn-box-quote { border-inline-start: 3px solid var(--gtn-navy); }
+.dark .gtn-box-quote { border-inline-start-color: var(--vp-c-brand-1); }
+.gtn-box-solution {
+  --box-bg: var(--vp-custom-block-info-bg);
+  --box-border: var(--vp-custom-block-info-border);
+  --box-title: var(--gtn-green-title);
+}
+.gtn-box-details {
+  --box-bg: var(--vp-custom-block-details-bg);
+  --box-border: var(--vp-custom-block-details-border);
+  --box-title: var(--vp-custom-block-details-text);
+}
+.gtn-box-hands_on, .gtn-box-hands-on {
+  --box-bg: var(--vp-c-brand-soft);
+  --box-border: color-mix(in srgb, var(--vp-c-brand-1) 38%, transparent);
+  --box-title: var(--vp-c-brand-1);
+}
+
+/* --- inline tags --- */
+.tool {
+  background: var(--vp-c-brand-soft);
+  border-radius: 6px;
+  padding: 0 0.35em;
+  white-space: nowrap;
+}
+/* Long tool names (incl. version) exceed narrow screens and are
+   clipped by the enclosing box; let the pill wrap on mobile. */
+@media (max-width: 767px) {
+  .tool { white-space: normal; overflow-wrap: break-word; }
+}
+.citation a { font-size: 0.92em; }
+.gtn-icon-missing {
+  background: var(--vp-custom-block-warning-bg);
+  border-radius: 4px;
+  padding: 0 0.3em;
+  font-size: 0.85em;
+}
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* --- tutorial header --- */
+.gtn-tutorial-header {
+  border-bottom: 1px solid var(--vp-c-divider);
+  margin-bottom: 1.5rem;
+  padding-bottom: 1rem;
+}
+.gtn-byline {
+  color: var(--vp-c-text-2);
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 0.4rem 0.5rem; line-height: 1.5; margin-top: 0.5rem;
+}
+.gtn-byline .gtn-author-chip { margin-right: 0; }
+.gtn-role-label { color: var(--vp-c-text-2); font-weight: 400; margin-right: 0.25rem; }
+
+/* Homepage hero: the lead line is a plain lead, not a second headline
+   (VP's default hero .text is headline-sized). */
+.VPHome .VPHero .text {
+  font-size: 1.35rem;
+  line-height: 1.9rem;
+  color: var(--vp-c-text-2);
+}
+.gtn-overview {
+  display: grid; gap: 1rem; margin: 1rem 0;
+  background: var(--vp-c-bg-soft);
+  border-radius: 10px; padding: 1rem 1.25rem;
+}
+@media (min-width: 768px) { .gtn-overview { grid-template-columns: 1fr 1fr; } }
+.gtn-overview-block ul { margin: 0.35rem 0 0 1.1rem; list-style-type: disc; }
+.gtn-meta { color: var(--vp-c-text-2); font-size: 0.92em; }
+
+/* --- topic landing --- */
+.gtn-topic-summary { font-size: 1.05rem; color: var(--vp-c-text-2); }
+.gtn-tutorial-list li { margin: 0.35rem 0; }
+.gtn-tut-time, .gtn-tut-level { color: var(--vp-c-text-2); font-size: 0.85em; margin-left: 0.4em; }
+
+/* --- homepage topic cards --- */
+.gtn-home-topics { max-width: 1152px; margin: 0 auto; padding: 0 1.5rem 3rem; }
+.gtn-topic-cards {
+  display: grid; gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+.gtn-topic-card {
+  display: flex; flex-direction: column; gap: 0.3rem;
+  border: 1px solid var(--vp-c-divider); border-radius: 12px;
+  padding: 1.1rem 1.25rem; text-decoration: none;
+  transition: border-color 0.15s;
+}
+.gtn-topic-card:hover { border-color: var(--vp-c-brand-1); }
+.gtn-topic-card-count { color: var(--vp-c-brand-1); font-size: 0.85em; font-weight: 600; }
+.gtn-topic-card-summary {
+  color: var(--vp-c-text-2); font-size: 0.9em;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* --- homepage sections --- */
+.gtn-home { max-width: 1152px; margin: 0 auto; padding: 0 1.5rem 3rem; }
+.gtn-home-section { margin-top: 2.5rem; }
+.gtn-home-section > h2 {
+  border-top: 1px solid var(--vp-c-divider);
+  padding-top: 2rem;
+  margin-top: 0;
+}
+.gtn-home-two { display: grid; gap: 2rem; align-items: start; }
+.gtn-home-news-list { display: flex; flex-direction: column; margin: 0.5rem 0 1rem; }
+.gtn-home-news-item {
+  display: flex; gap: 0.8rem; align-items: center;
+  padding: 0.6rem 0; border-bottom: 1px solid var(--vp-c-divider);
+  text-decoration: none;
+}
+.gtn-home-news-item img {
+  width: 76px; height: 54px; flex: none; object-fit: cover; border-radius: 8px;
+}
+.gtn-home-news-body { display: flex; flex-direction: column; gap: 0.15rem; }
+.gtn-home-news-title { font-weight: 600; color: var(--vp-c-text-1); line-height: 1.35; }
+.gtn-home-news-meta { color: var(--vp-c-text-2); font-size: 0.85em; }
+@media (min-width: 900px) { .gtn-home-two { grid-template-columns: 1fr 1fr; } }
+
+.gtn-quickstart {
+  display: grid; gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+.gtn-quick-card {
+  display: flex; flex-direction: column; align-items: center; gap: 0.5rem;
+  border: 1px solid var(--vp-c-divider); border-radius: 12px;
+  padding: 1rem; text-decoration: none; text-align: center;
+  transition: border-color 0.15s;
+}
+.gtn-quick-card:hover { border-color: var(--vp-c-brand-1); }
+.gtn-quick-card img { height: 5rem; width: auto; }
+
+.gtn-cta {
+  margin: 1.5rem 0;
+  border-radius: 12px;
+  padding: 1.25rem 1.5rem;
+  background: var(--vp-c-brand-soft);
+  border: 1px solid color-mix(in srgb, var(--vp-c-brand-1) 25%, transparent);
+  color: var(--vp-c-text-1);
+}
+.gtn-cta h3 { color: var(--vp-c-text-1); margin: 0 0 0.5rem; border: none; }
+/* Text left, call-to-action button(s) right-aligned on the same row. */
+.gtn-cta p {
+  display: flex; align-items: center;
+  flex-wrap: wrap; gap: 0.75rem 1.5rem; margin: 0;
+}
+.gtn-cta .gtn-btn { flex: none; margin: 0; }
+.gtn-cta p .gtn-btn:first-of-type { margin-left: auto; }
+::selection { background: color-mix(in srgb, var(--vp-c-brand-1) 25%, transparent); }
+
+.gtn-btn {
+  display: inline-block;
+  margin: 0.25rem 0.5rem 0.25rem 0;
+  padding: 0.45rem 1rem;
+  border-radius: 8px;
+  background: var(--vp-button-brand-bg);
+  color: var(--vp-button-brand-text) !important;
+  font-weight: 600;
+  text-decoration: none;
+}
+.gtn-btn:hover { background: var(--vp-button-brand-hover-bg); color: var(--vp-button-brand-hover-text) !important; }
+.gtn-btn-alt { background: var(--vp-button-alt-bg); color: var(--vp-button-alt-text) !important; }
+.gtn-btn-alt:hover { background: var(--vp-button-alt-hover-bg); }
+/* Authored Bootstrap-era button classes (kramdown IAL classes survive
+   the transform as class attributes) mapped onto VP button styling. */
+a.btn.btn-success {
+  display: inline-block; padding: 0.45rem 1rem; border-radius: 8px;
+  background: var(--gtn-success); color: #fff !important; font-weight: 600; text-decoration: none;
+}
+a.btn.btn-success:hover { background: var(--gtn-success-hover); }
+
+.gtn-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 1rem 0; }
+.gtn-list-item {
+  display: flex; flex-direction: column; gap: 0.1rem;
+  border: 1px solid var(--vp-c-divider); border-radius: 10px;
+  padding: 0.7rem 1rem; text-decoration: none;
+}
+.gtn-list-item:hover { border-color: var(--vp-c-brand-1); }
+.gtn-list-date { color: var(--vp-c-brand-1); font-size: 0.85em; font-weight: 600; }
+.gtn-list-title { font-weight: 600; color: var(--vp-c-text-1); }
+.gtn-list-sub { color: var(--vp-c-text-2); font-size: 0.9em; }
+.gtn-list-desc { color: var(--vp-c-text-2); font-size: 0.92em; }
+.gtn-list-tags { display: flex; flex-wrap: wrap; gap: 0.2rem; margin-top: 0.3rem; }
+
+.gtn-funders {
+  display: grid; gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  margin-top: 1rem;
+}
+.gtn-funder { text-align: center; margin: 0; }
+.gtn-funder img {
+  width: 72px; height: 72px; object-fit: contain;
+  border-radius: 12px; background: var(--vp-c-bg-soft); padding: 6px;
+}
+.gtn-funder figcaption { font-size: 0.8em; margin-top: 0.3rem; }
+
+/* --- authors, supporting materials, footer --- */
+.gtn-author-chip {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  margin-right: 0.4rem; text-decoration: none; font-weight: 600;
+}
+.gtn-author-chip img {
+  width: 36px; height: 36px; border-radius: 50%; object-fit: cover;
+  border: 1px solid var(--vp-c-divider);
+}
+.gtn-author-chip img.gtn-orcid { width: 16px; height: 16px; border: none; border-radius: 0; }
+.gtn-byline-secondary { font-size: 0.92em; }
+.gtn-support { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.gtn-support-btns { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.gtn-support-group { font-size: 0.92em; }
+.gtn-servers { margin-top: 0.4rem; width: 100%; }
+.gtn-servers summary { cursor: pointer; font-weight: 600; }
+.gtn-servers ul { columns: 2; }
+.gtn-meta-lines { display: flex; flex-direction: column; gap: 0.2rem; margin-top: 0.6rem; }
+
+.gtn-footer-sec { margin-top: 2.2rem; }
+.gtn-footer-sec > h2 { border-top: 1px solid var(--vp-c-divider); padding-top: 1.6rem; }
+.gtn-ref-list li { margin: 0.3rem 0; }
+.gtn-funder-badges { display: flex; flex-wrap: wrap; gap: 1rem; }
+.gtn-funder-badge {
+  display: inline-flex; align-items: center; gap: 0.6rem;
+  border: 1px solid var(--vp-c-divider); border-radius: 10px;
+  padding: 0.5rem 0.9rem; text-decoration: none; max-width: min(420px, 100%);
+  min-width: 0;
+}
+.gtn-funder-badge > span { min-width: 0; }
+.gtn-funder-badge img { width: 44px; height: 44px; object-fit: contain; }
+.gtn-funder-statement { display: block; color: var(--vp-c-text-2); font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
+.gtn-bibtex pre { overflow-x: auto; }
+.gtn-note { color: var(--vp-c-text-2); font-size: 0.9em; }
+
+.gtn-contrib-cards {
+  display: grid; gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  margin-top: 1rem;
+}
+.gtn-contrib-card {
+  display: flex; flex-direction: column; align-items: center; gap: 0.25rem;
+  text-align: center; text-decoration: none;
+}
+.gtn-contrib-card img {
+  width: 96px; height: 96px; border-radius: 50%; object-fit: cover;
+  border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-soft);
+}
+.gtn-contrib-name { font-weight: 600; color: var(--vp-c-text-1); }
+.gtn-contrib-count { color: var(--vp-c-text-2); font-size: 0.85em; }
+.gtn-stat-tiles {
+  display: grid; gap: 1rem;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 1rem 0 1.5rem;
+}
+@media (max-width: 640px) { .gtn-stat-tiles { grid-template-columns: repeat(2, 1fr); } }
+.gtn-stat-tile {
+  border-radius: 12px; padding: 1rem 0.5rem; text-align: center;
+}
+.gtn-stat-value { font-size: 1.6rem; font-weight: 700; line-height: 1.2; }
+.gtn-stat-label { font-size: 0.95rem; margin-top: 0.2rem; }
+.gtn-stat-contributors { background: var(--vp-c-brand-soft); color: var(--vp-c-brand-1); }
+.gtn-stat-topics { background: var(--vp-c-success-soft); color: var(--vp-c-success-1); }
+.gtn-stat-tutorials { background: var(--vp-c-orange-soft); color: var(--vp-c-orange-1); }
+.gtn-stat-years { background: var(--vp-c-indigo-soft); color: var(--vp-c-indigo-1); }
+.gtn-contrib-map {
+  width: 100%;
+  height: 400px;
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-divider);
+  margin: 0.5rem 0 1.5rem;
+  z-index: 0;
+}
+
+/* --- tag chips + cover cards (pathways/news) --- */
+.gtn-tag {
+  display: inline-block;
+  font-size: 0.78em;
+  font-weight: 600;
+  color: #1f2937;
+  background: var(--tag-bg, var(--vp-c-divider));
+  border-radius: 999px;
+  padding: 0.15em 0.65em;
+  margin: 0.15em 0.3em 0.15em 0;
+}
+/* Pastel tag fills are tuned for light surfaces; mute them on dark. */
+.dark .gtn-tag {
+  background: color-mix(in srgb, var(--tag-bg, var(--vp-c-divider)) 20%, var(--vp-c-bg));
+  color: var(--vp-c-text-1);
+}
+.gtn-cards-grid {
+  display: grid; gap: 1.25rem;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  margin: 1rem 0 2rem;
+}
+.gtn-cards-grid-1 { grid-template-columns: 1fr; }
+.gtn-card {
+  display: flex; flex-direction: column;
+  border: 1px solid var(--vp-c-divider); border-radius: 12px;
+  overflow: hidden; text-decoration: none;
+  transition: border-color 0.15s;
+  background: var(--vp-c-bg);
+}
+.gtn-card:hover { border-color: var(--vp-c-brand-1); }
+/* Card anchors must not inherit .vp-doc link styling (bright brand
+   underline/color at higher specificity than the card classes). */
+.vp-doc a.gtn-card, .vp-doc a.gtn-topic-card, .vp-doc a.gtn-quick-card,
+.vp-doc a.gtn-list-item, .vp-doc a.gtn-home-news-item {
+  text-decoration: none;
+  color: var(--vp-c-text-1);
+}
+.gtn-card .gtn-card-text { text-decoration: none; }
+.vp-doc .gtn-card-title a { color: var(--vp-c-text-1); text-decoration: none; }
+.vp-doc .gtn-card-title a:hover { color: var(--vp-c-brand-1); }
+.gtn-card-title { color: var(--vp-c-text-1); }
+.gtn-card-cover {
+  height: 200px; display: flex; align-items: center; justify-content: center;
+  background: var(--vp-c-bg-soft); overflow: hidden; padding: 0.75rem;
+}
+.gtn-card-cover img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.gtn-card-body { padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 0.4rem; flex: 1; }
+.gtn-card-title { margin: 0; font-size: 1.05rem; line-height: 1.35; border: none; }
+.gtn-card-text {
+  color: var(--vp-c-text-2); font-size: 0.92em; margin: 0;
+  display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
+}
+.gtn-card-date { color: var(--vp-c-text-2); font-size: 0.85em; }
+.gtn-card-footer { padding: 0.6rem 1.1rem; border-top: 1px solid var(--vp-c-divider); }
+.gtn-news-authors { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.gtn-news-index .gtn-cards-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.gtn-news-index .gtn-card-cover { height: 170px; padding: 0; }
+.gtn-news-index .gtn-card-cover img { width: 100%; height: 100%; max-width: none; object-fit: cover; }
+.gtn-author-chip-small img { width: 24px; height: 24px; }
+.gtn-author-chip-small { font-size: 0.85em; font-weight: 500; }
+
+/* --- rich footer --- */
+.gtn-rich-footer {
+  border-top: 1px solid var(--vp-c-divider);
+  margin-top: 3rem;
+  padding: 2rem 1.5rem 2.5rem;
+  background: var(--vp-c-bg-soft);
+  font-size: 0.92em;
+}
+/* The layout-bottom slot is full-width; on sidebar pages the fixed
+   sidebar would cover the footer's left column. Offset like
+   .VPContent.has-sidebar does (VP's own footer hides instead). */
+@media (min-width: 60rem) {
+  .Layout:has(.VPContent.has-sidebar) .gtn-rich-footer {
+    padding-inline-start: calc(var(--vp-sidebar-width) + 1.5rem);
+  }
+}
+@media (min-width: 90rem) {
+  .Layout:has(.VPContent.has-sidebar) .gtn-rich-footer {
+    padding-inline-start: calc((100% - var(--vp-layout-max-width)) / 2 + var(--vp-sidebar-width) + 1.5rem);
+  }
+}
+.gtn-footer-grid {
+  max-width: 1152px; margin: 0 auto;
+  display: grid; gap: 2rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+.gtn-footer-brand { font-size: 2em; font-weight: 700; }
+.gtn-footer-h { display: block; font-size: 1.15em; font-weight: 700; margin: 0.8rem 0 0.4rem; }
+.gtn-footer-grid ul { list-style: none; padding: 0; margin: 0 0 0.6rem; }
+.gtn-footer-grid li { margin: 0.3rem 0; }
+.gtn-footer-icon { width: 18px; height: 18px; vertical-align: -3px; }
+
+/* --- event / faq / pathway / news headers --- */
+.gtn-alert {
+  border-radius: 10px; padding: 0.8rem 1rem; margin: 1rem 0;
+  border: 1px solid var(--vp-c-divider);
+}
+.gtn-alert-warning {
+  background: var(--vp-custom-block-warning-bg);
+  border-color: var(--vp-custom-block-warning-border);
+  color: var(--vp-c-text-1);
+}
+.gtn-alert-info { background: var(--vp-custom-block-info-bg); }
+.gtn-event-meta p { margin: 0.35rem 0; }
+.gtn-cal-btns { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.gtn-breadcrumbs { font-size: 0.9em; margin-bottom: 0.5rem; color: var(--vp-c-text-2); }
+.gtn-faq-desc { color: var(--vp-c-text-2); }
+.gtn-news-cover { width: 100%; max-height: 340px; object-fit: cover; border-radius: 12px; margin: 0.5rem 0 1rem; }
+.gtn-news-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.gtn-news-tags { display: flex; flex-wrap: wrap; gap: 0.2rem; }
+
+/* --- topic tutorial table --- */
+.gtn-tut-table-wrap { overflow-x: auto; margin: 0.8rem 0 1.6rem; }
+.gtn-tut-table { width: 100%; border-collapse: collapse; font-size: 0.94em; }
+.gtn-tut-table th, .gtn-tut-table td { border: 1px solid var(--vp-c-divider); padding: 0.45rem 0.7rem; text-align: left; }
+.gtn-tut-table thead th { background: var(--vp-c-bg-soft); }
+.gtn-icon-btn { display: inline-block; margin-right: 0.35rem; color: var(--vp-c-brand-1); }
+.gtn-table-dash { color: var(--vp-c-text-2); }
+.gtn-cta-row { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin: 1rem 0; }
+.gtn-cta-box { border: 1px solid var(--vp-c-divider); border-radius: 12px; padding: 1rem 1.25rem; }
+
+/* --- recordings --- */
+.gtn-recordings { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.gtn-recording img { width: 100%; border-radius: 10px; }
+.gtn-recording-meta { margin-top: 0.4rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.gtn-recording-sub { font-size: 0.9em; color: var(--vp-c-text-2); }
+
+.gtn-whatis { display: flex; gap: 1.2rem; align-items: flex-start; }
+.gtn-whatis img { width: 110px; flex: none; }
+/* The pathway graphic is black line art on transparency. */
+.dark .gtn-whatis img { filter: invert(1); }
+.gtn-whatis p { margin: 0; }
+
+/* --- stats bars --- */
+.gtn-bars { display: flex; flex-direction: column; gap: 0.3rem; margin: 1rem 0 2rem; }
+.gtn-bar-row { display: grid; grid-template-columns: 130px 1fr 60px; align-items: center; gap: 0.6rem; font-size: 0.88em; }
+.gtn-bar-label { text-align: right; color: var(--vp-c-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gtn-bar-track { height: 16px; background: var(--vp-c-bg-soft); border-radius: 4px; overflow: hidden; }
+.gtn-bar-fill { height: 100%; background: var(--vp-c-brand-1); }
+
+/* focus visibility (design-system a11y) */
+.gtn-btn:focus-visible,
+.gtn-box-toggle:focus-visible,
+.gtn-author-chip:focus-visible,
+.gtn-icon-btn:focus-visible,
+.gtn-list-item:focus-visible,
+.gtn-quick-card:focus-visible,
+.gtn-topic-card:focus-visible,
+.gtn-card:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+
+/* --- Bootstrap-4 subset for authored markup surviving in .vp-doc ---
+   Authored pages still use BS4 grid/button/card classes (about.md
+   pillars, gtn_stats.md, fair-by-design, stats, events/news buttons).
+   Our own components use .gtn-* names only (verified: no bare .row,
+   .col-*, .card, .btn in theme components); scoping to .vp-doc keeps
+   this inert in VP chrome and our components. Breakpoints mirror BS4:
+   sm >=576px, md >=768px, lg >=992px; below a tier, columns stack. */
+.vp-doc .row { display: flex; flex-wrap: wrap; margin-inline: -15px; }
+.vp-doc .row.no-gutters { margin-inline: 0; }
+.vp-doc .row.no-gutters > [class*="col-"] { padding-inline: 0; }
+.vp-doc .row > [class*="col-"] {
+  flex: 0 0 100%; max-width: 100%;
+  padding-inline: 15px; box-sizing: border-box;
+}
+.vp-doc .container {
+  width: 100%; margin-inline: auto; padding-inline: 15px; box-sizing: border-box;
+}
+@media (min-width: 576px) { .vp-doc .container { max-width: 540px; } }
+@media (min-width: 768px) { .vp-doc .container { max-width: 720px; } }
+@media (min-width: 992px) { .vp-doc .container { max-width: 960px; } }
+@media (min-width: 1200px) { .vp-doc .container { max-width: 1140px; } }
+.vp-doc .container-fluid { width: 100%; padding-inline: 15px; box-sizing: border-box; }
+
+/* about.md pillar titles: authored 1.5rem single words (e.g.
+   "Automatically") overflow the ~90px content box of a col-md-2 at
+   VP prose width and paint over the next column. Shrink to prose
+   proportion and let long words break so columns stay contained. */
+.vp-doc #button-row div.col-md-2 > div {
+  font-size: 1rem; line-height: 1.3;
+  overflow-wrap: break-word; hyphens: auto;
+}
+.vp-doc .row > .col-1 { flex-basis: 8.333333%; max-width: 8.333333%; }
+.vp-doc .row > .col-2 { flex-basis: 16.666667%; max-width: 16.666667%; }
+.vp-doc .row > .col-3 { flex-basis: 25%; max-width: 25%; }
+.vp-doc .row > .col-4 { flex-basis: 33.333333%; max-width: 33.333333%; }
+.vp-doc .row > .col-5 { flex-basis: 41.666667%; max-width: 41.666667%; }
+.vp-doc .row > .col-6 { flex-basis: 50%; max-width: 50%; }
+.vp-doc .row > .col-7 { flex-basis: 58.333333%; max-width: 58.333333%; }
+.vp-doc .row > .col-8 { flex-basis: 66.666667%; max-width: 66.666667%; }
+.vp-doc .row > .col-9 { flex-basis: 75%; max-width: 75%; }
+.vp-doc .row > .col-10 { flex-basis: 83.333333%; max-width: 83.333333%; }
+.vp-doc .row > .col-11 { flex-basis: 91.666667%; max-width: 91.666667%; }
+.vp-doc .row > .col-12 { flex-basis: 100%; max-width: 100%; }
+@media (min-width: 576px) {
+  .vp-doc .row > .col-sm-1 { flex-basis: 8.333333%; max-width: 8.333333%; }
+  .vp-doc .row > .col-sm-2 { flex-basis: 16.666667%; max-width: 16.666667%; }
+  .vp-doc .row > .col-sm-3 { flex-basis: 25%; max-width: 25%; }
+  .vp-doc .row > .col-sm-4 { flex-basis: 33.333333%; max-width: 33.333333%; }
+  .vp-doc .row > .col-sm-5 { flex-basis: 41.666667%; max-width: 41.666667%; }
+  .vp-doc .row > .col-sm-6 { flex-basis: 50%; max-width: 50%; }
+  .vp-doc .row > .col-sm-7 { flex-basis: 58.333333%; max-width: 58.333333%; }
+  .vp-doc .row > .col-sm-8 { flex-basis: 66.666667%; max-width: 66.666667%; }
+  .vp-doc .row > .col-sm-9 { flex-basis: 75%; max-width: 75%; }
+  .vp-doc .row > .col-sm-10 { flex-basis: 83.333333%; max-width: 83.333333%; }
+  .vp-doc .row > .col-sm-11 { flex-basis: 91.666667%; max-width: 91.666667%; }
+  .vp-doc .row > .col-sm-12 { flex-basis: 100%; max-width: 100%; }
+}
+@media (min-width: 768px) {
+  .vp-doc .row > .col-md-1 { flex-basis: 8.333333%; max-width: 8.333333%; }
+  .vp-doc .row > .col-md-2 { flex-basis: 16.666667%; max-width: 16.666667%; }
+  .vp-doc .row > .col-md-3 { flex-basis: 25%; max-width: 25%; }
+  .vp-doc .row > .col-md-4 { flex-basis: 33.333333%; max-width: 33.333333%; }
+  .vp-doc .row > .col-md-5 { flex-basis: 41.666667%; max-width: 41.666667%; }
+  .vp-doc .row > .col-md-6 { flex-basis: 50%; max-width: 50%; }
+  .vp-doc .row > .col-md-7 { flex-basis: 58.333333%; max-width: 58.333333%; }
+  .vp-doc .row > .col-md-8 { flex-basis: 66.666667%; max-width: 66.666667%; }
+  .vp-doc .row > .col-md-9 { flex-basis: 75%; max-width: 75%; }
+  .vp-doc .row > .col-md-10 { flex-basis: 83.333333%; max-width: 83.333333%; }
+  .vp-doc .row > .col-md-11 { flex-basis: 91.666667%; max-width: 91.666667%; }
+  .vp-doc .row > .col-md-12 { flex-basis: 100%; max-width: 100%; }
+}
+@media (min-width: 992px) {
+  .vp-doc .row > .col-lg-1 { flex-basis: 8.333333%; max-width: 8.333333%; }
+  .vp-doc .row > .col-lg-2 { flex-basis: 16.666667%; max-width: 16.666667%; }
+  .vp-doc .row > .col-lg-3 { flex-basis: 25%; max-width: 25%; }
+  .vp-doc .row > .col-lg-4 { flex-basis: 33.333333%; max-width: 33.333333%; }
+  .vp-doc .row > .col-lg-5 { flex-basis: 41.666667%; max-width: 41.666667%; }
+  .vp-doc .row > .col-lg-6 { flex-basis: 50%; max-width: 50%; }
+  .vp-doc .row > .col-lg-7 { flex-basis: 58.333333%; max-width: 58.333333%; }
+  .vp-doc .row > .col-lg-8 { flex-basis: 66.666667%; max-width: 66.666667%; }
+  .vp-doc .row > .col-lg-9 { flex-basis: 75%; max-width: 75%; }
+  .vp-doc .row > .col-lg-10 { flex-basis: 83.333333%; max-width: 83.333333%; }
+  .vp-doc .row > .col-lg-11 { flex-basis: 91.666667%; max-width: 91.666667%; }
+  .vp-doc .row > .col-lg-12 { flex-basis: 100%; max-width: 100%; }
+}
+
+/* Authored spacing / float / media utilities actually in use. float-*
+   comes via topic metadata summaries (denbi/elixir), not .md classes.
+   .text-white deliberately not implemented standalone (white-on-light
+   risk; its real pairings are with .btn-dark, handled below). */
+.vp-doc .mb-3 { margin-bottom: 1rem; }
+.vp-doc .mb-4 { margin-bottom: 1.5rem; }
+.vp-doc .h-100 { height: 100%; }
+.vp-doc .float-right { float: right; }
+.vp-doc .float-left { float: left; }
+.vp-doc .img-fluid { max-width: 100%; height: auto; }
+/* Fixed-width authored iframes (800px calendars, 640px Vimeo, 560px
+   YouTube) must not push the prose column out on narrow viewports. */
+.vp-doc iframe { max-width: 100%; }
+/* Plain <pre> (indented raw HTML rendered as code by markdown-it)
+   has no VP overflow handling and blew out the whole page width. */
+.vp-doc pre { overflow-x: auto; max-width: 100%; }
+
+/* .btn variants (a.btn.btn-success above keeps its existing rule;
+   these cover button.btn and the other authored variants) */
+.vp-doc .btn {
+  display: inline-block; padding: 0.45rem 1rem; border-radius: 8px;
+  border: 1px solid transparent; font-weight: 600; text-decoration: none;
+  cursor: pointer; line-height: 1.5;
+}
+.vp-doc .btn-primary { background: var(--vp-c-brand-1); color: var(--vp-button-brand-text); }
+.vp-doc .btn-primary:hover { background: var(--vp-c-brand-2); color: var(--vp-button-brand-text); }
+.vp-doc .btn-secondary {
+  background: var(--vp-c-bg-soft); border-color: var(--vp-c-divider); color: var(--vp-c-text-1);
+}
+.vp-doc .btn-secondary:hover { background: var(--vp-c-bg-mute); color: var(--vp-c-text-1); }
+.vp-doc .btn-info {
+  background: var(--vp-c-brand-soft); border-color: color-mix(in srgb, var(--vp-c-brand-1) 38%, transparent);
+  color: var(--vp-c-brand-1);
+}
+.vp-doc .btn-info:hover { color: var(--vp-c-brand-1); }
+.vp-doc .btn-dark { background: var(--gtn-navy); color: #fff; }
+.vp-doc .btn-dark:hover { background: var(--gtn-navy); color: #fff; }
+.vp-doc .btn-link { background: none; border-color: transparent; color: var(--vp-c-brand-1); }
+
+/* .card family (fair-by-design, stats, feedback) on VP tokens */
+.vp-doc .card {
+  border: 1px solid var(--vp-c-divider); border-radius: 12px;
+  background: var(--vp-c-bg); overflow: hidden;
+}
+.vp-doc .card.bg-light { background: var(--vp-c-bg-soft); }
+.vp-doc .card-header {
+  padding: 0.6rem 1rem; font-weight: 600;
+  background: var(--vp-c-bg-soft); border-bottom: 1px solid var(--vp-c-divider);
+}
+.vp-doc .card-body { padding: 1rem 1.25rem; }
+.vp-doc .card-title { margin: 0 0 0.5rem; font-size: 1.05rem; font-weight: 600; }
+.vp-doc .card-text { margin: 0 0 0.5rem; color: var(--vp-c-text-2); }
+
+/* .alert / striped tables on VP tokens */
+.vp-doc .alert {
+  border: 1px solid var(--vp-c-divider); border-radius: 8px;
+  padding: 0.8rem 1rem; margin: 1rem 0;
+}
+.vp-doc .alert-warning {
+  background: var(--vp-custom-block-warning-bg);
+  border-color: var(--vp-custom-block-warning-border);
+}
+.vp-doc .alert-info { background: var(--vp-custom-block-info-bg); }
+.vp-doc table.table { width: 100%; border-collapse: collapse; }
+.vp-doc table.table-striped tbody tr:nth-of-type(odd) { background: var(--vp-c-bg-soft); }
+
+/* --- overlap fixes (visual audit) --- */
+/* VP alpha pins the outline rail fixed full-height, printing it over
+   the footer at page bottom. Sticky within its column stops above
+   the footer like standard VP behavior. */
+.Layout .VPDocAside .aside-container {
+  position: sticky;
+  top: var(--vp-nav-height);
+  height: auto;
+  max-height: calc(100vh - var(--vp-nav-height));
+  overflow-y: auto;
+}
+/* News covers: don't crop logos. */
+.gtn-news-index .gtn-card-cover img { object-fit: contain; }
+/* Floated authored images: breathing room from wrapped text. */
+.vp-doc img[style*="float: right"], .vp-doc img[style*="float:right"] {
+  margin-inline-start: 1rem;
+  margin-bottom: 0.5rem;
+}

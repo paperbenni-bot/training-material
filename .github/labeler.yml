@@ -1,0 +1,143 @@
+faqs:
+- changed-files:
+  - any-glob-to-any-file:
+    - faqs/**/*
+news:
+- changed-files:
+  - any-glob-to-any-file:
+    - news/**/*
+
+# if any files touched outside of topics, faqs and news, label as template-and-tools
+template-and-tools:
+- changed-files:
+  - all-globs-to-any-file:
+    - '**'
+    - '!topics/**/*'
+    - '!faqs/**/*'
+    - '!news/**/*'
+
+# topic labels
+admin:
+- changed-files:
+  - any-glob-to-any-file:
+     - topics/admin/**/*
+ai4life:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/ai4life/**/*
+assembly:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/assembly/**/*
+climate:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/climate/**/*
+computational-chemistry:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/computational-chemistry/**/*
+community:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/community/**/*
+contributing:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/contributing/**/*
+data-science:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/data-science/**/*
+dev:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/dev/**/*
+digital-humanities:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/digital-humanities/**/*
+ecology:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/ecology/**/*
+epigenetics:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/epigenetics/**/*
+evolution:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/evolution/**/*
+fair:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/fair/**/*
+galaxy-interface:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/galaxy-interface/**/*
+genome-annotation:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/genome-annotation/**/*
+imaging:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/imaging/**/*
+instructors:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/instructors/**/*
+introduction:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/introduction/**/*
+materials-science:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/materials-science/**/*
+metabolomics:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/metabolomics/**/*
+microbiome:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/microbiome/**/*
+proteomics:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/proteomics/**/*
+sequence-analysis:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/sequence-analysis/**/*
+single-cell:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/single-cell/**/*
+statistics:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/statistics/**/*
+synthetic-biolocy:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/synthetic-biology/**/*
+teaching:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/teaching/**/*
+transcriptomics:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/transcriptomics/**/*
+variant-analysis:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/variant-analysis/**/*
+visualisation:
+- changed-files:
+  - any-glob-to-any-file:
+    - topics/visualisation/**/*

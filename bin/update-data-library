@@ -1,0 +1,224 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'pathname'
+require 'rubygems'
+require 'commander/import'
+require 'net/http'
+require 'json'
+require 'yaml'
+
+program :name, 'Data Library Updater'
+program :version, '0.0.1'
+program :description, 'Updates data libraries from from zenodo_links'
+
+@SHARED_DATATYPES = YAML.load_file('shared/datatypes.yaml')
+
+def request(url)
+  uri = URI.parse(url)
+  request = Net::HTTP::Get.new(uri)
+  request['Accept'] = 'application/json'
+  req_options = {
+    use_ssl: uri.scheme == 'https',
+  }
+  Net::HTTP.start(uri.hostname, uri.port, req_options) do |http|
+    json_s = http.request(request).body
+    JSON.parse(json_s)
+  end
+end
+
+def parse_zenodo_id_formats(link)
+  # https://zenodo.org/record/1234567
+  # https://zenodo.org/record/1234567#.X0X0X0X0X0X
+  # doi:10.5281/zenodo.1234567
+  # doi:10.5281/zenodo.1234567#.X0X0X0X0X0X
+  # 10.5281/zenodo.1234567
+  # 10.5281/zenodo.1234567#.X0X0X0X0X0X
+  # https://doi.org/10.5281/zenodo.3732358
+  # https://doi.org/10.5281/zenodo.3732358#.X0X0X0X0X0X
+  #
+  link = link.split('#')[0]
+  if link.nil? or link.empty?
+    puts "Skipping empty Zenodo link"
+    return
+  end
+  if link.match(/doi:/) || link.match(/^10.5281/) || link.match(/doi.org/)
+    link.split('.')[-1]
+  else
+    link.split('/')[-1]
+  end
+end
+
+def update_tutorial(path, zenodo_id)
+  # Edit the yaml header of the markdown file to update the ID
+  contents = File.read(path)
+  contents.gsub!(/^zenodo_link:.*/, "zenodo_link: 'https://zenodo.org/records/#{zenodo_id}'")
+  File.write(path, contents)
+end
+
+def update_data_library(path, topic, tutorial, zenodo_record)
+
+  zenodo_id = zenodo_record['id'].to_s
+  zenodo_files = zenodo_record.fetch('files', []).map do |f|
+    official_extension = f['type']
+
+    link = f['links']['self'].sub(%r{/content$}, '')
+
+    # try a two-part extension, eg. fastq.gz
+    unofficial_extension = link.split('.')[-2..-1].join(".")
+    ext = @SHARED_DATATYPES.fetch(unofficial_extension, nil) || @SHARED_DATATYPES.fetch(official_extension, nil)
+
+    # if no match, use only last part
+    if ext.nil?
+      unofficial_extension = link.split('.')[-1]
+      ext = @SHARED_DATATYPES.fetch(unofficial_extension, nil) || @SHARED_DATATYPES.fetch(official_extension, nil)
+    end
+
+    # Example:
+    # https://zenodo.org/api/records/10870107/files/elem_s2_r1.fq.gz/content
+    # Needs to be
+    # https://zenodo.org/records/10870107/files/elem_s2_r1.fq.gz
+    real_link = f['links']['self'].sub(%r{/content$}, '').sub('/api/records/', '/records/')
+    # puts "Processing file: #{f['type']} #{f['links']['self']} => #{ext}"
+    # puts "#{unofficial_extension} => #{@SHARED_DATATYPES.fetch(unofficial_extension, nil)}"
+    # puts "#{official_extension} => #{@SHARED_DATATYPES.fetch(official_extension, nil)}"
+    warn "Unknown file type: #{f['type']} (in #{path}). Consider adding this to shared/datatypes.yaml" if ext.nil? and not f['type'].nil?
+
+    {
+      'url' => real_link,
+      'src' => 'url',
+      'ext' => ext || f['type'],
+      'info' => "https://doi.org/10.5281/zenodo.#{zenodo_id}",
+      'md5sum' => f['checksum'].sub('md5:',''),
+      #'key' => f['key'],
+    }
+  end
+
+  tutorial_name = tutorial['name']
+  tutorial_path = tutorial['path'].sub('.md','.html')
+  topic_name = topic['name']
+
+  library = {
+    'destination' => {
+      'type' => 'library',
+      'name' => 'GTN - Material',
+      'description' => 'Galaxy Training Network Material',
+      'synopsis' => 'Galaxy Training Network Material. See https://training.galaxyproject.org',
+    },
+    'items' => [
+      'name' => topic['name'],
+      'topic_id' => topic['topic_id'],
+      'description' => "Tutorial input datasets for GTN topic '#{topic_name}'",
+      'topic_readme' => topic['description'],
+      'items' => [
+        'name' => tutorial['name'],
+        'tutorial_id' => tutorial['tutorial_id'],
+        'description' => "Input datasets for '#{tutorial_name}'",
+        'tutorial_readme' => "This folder contains input datasets for the GTN tutorial '[#{tutorial_name}](https://training.galaxyproject.org/#{tutorial_path})'",
+        'items' => [
+          'name' => "DOI: 10.5281/zenodo.#{zenodo_id}",
+          'description' => 'latest',
+          'items' => zenodo_files
+        ]
+      ]
+    ]
+  }
+  data_library_path = data_library_for_tutorial(path)
+  #puts "Writing data library to #{data_library_path}"
+  File.write(data_library_path, library.to_yaml)
+end
+
+def write_data_library(path, topic, tutorial, tutorial_zenodo_id, force)
+  # Fetch the zenodo record
+  zenodo_record = request("https://zenodo.org/api/records/#{tutorial_zenodo_id}")
+  new_zenodo_id = zenodo_record['id'].to_s
+
+  # If it's redirected we'll get a different ID here
+  puts "Discovered zenodo link: #{new_zenodo_id}"
+
+  # So load the data library, and check what's written there
+  datalibrary_zenodo_id = if File.exist?(data_library_for_tutorial(path))
+                            YAML.load_file(data_library_for_tutorial(path))['zenodo_id'].to_s
+                          end
+
+  # If the ID has changed we should update the tutorial as well:
+  if new_zenodo_id == tutorial_zenodo_id && !force
+    warn 'Tutorial is up to date'
+  else
+    warn "Zenodo ID has changed from #{tutorial_zenodo_id} to #{new_zenodo_id}, updating the tutorial"
+    update_tutorial(path, new_zenodo_id)
+  end
+
+  # If the new ID doesn't match the data library, then we should update it.
+  if new_zenodo_id == datalibrary_zenodo_id && !force
+    warn 'Data library is up to date'
+  else
+    warn "Zenodo ID has changed from #{datalibrary_zenodo_id} to #{new_zenodo_id}, updating the data library"
+    update_data_library(path, topic, tutorial, zenodo_record)
+  end
+
+  rescue JSON::ParserError
+    warn "Error with Zenodo ID, ensure that it is correct, and points at a specific version. (#{path})"
+
+end
+
+def data_library_for_tutorial(path)
+  File.join(File.dirname(path), 'data-library.yaml')
+end
+
+def parse_tutorial_for_zenodo_link(path)
+  parse_zenodo_id_formats(YAML.load_file(path, permitted_classes: [Date])['zenodo_link'])
+rescue => exception
+  warn "error: #{exception}"
+end
+
+def parse_metadata(path)
+  parts = path.to_s.split('/')
+  topic_id = parts[1]
+  tutorial_id = parts[3]
+
+  topic_metadata = YAML.load_file(File.join('metadata', "#{topic_id}.yaml"), permitted_classes: [Date])
+  tutorial_metadata = YAML.load_file(path, permitted_classes: [Date])
+  topic = { 'name' => topic_metadata['title'], 'topic_id' => topic_id, 'description' => topic_metadata['summary'] }
+  tutorial = { 'name' => tutorial_metadata['title'], 'tutorial_id' => tutorial_id, 'path' => path }
+  [topic, tutorial]
+end
+
+command :update do |c|
+  c.syntax = 'update <tutorial.md> [--force]'
+  c.description = 'Updates a data library'
+  c.option '--force', 'Force update'
+  c.option '--fragile', 'Exit quickly if the data library already exists'
+  c.action do |args, options|
+    path = Pathname.new(args.first).cleanpath
+    puts "--> Checking tutorial: #{path}"
+    zenodo_id = parse_tutorial_for_zenodo_link(path).to_s
+    if zenodo_id.nil? || zenodo_id.empty?
+      exit 0
+    end
+
+    if File.exist?(data_library_for_tutorial(path)) && options.fragile
+      warn "Data library already exists for #{path}"
+      exit 0
+    end
+
+    (topic, tutorial) = parse_metadata(path)
+    puts options[:force]
+    write_data_library(path, topic, tutorial, zenodo_id, options.force)
+  end
+end
+
+command :test do |c|
+  c.syntax = 'test'
+  c.description = 'self test'
+  c.action do |_args, _options|
+    puts 'Running self test'
+    p parse_zenodo_id_formats('https://zenodo.org/record/1234567')
+    p parse_zenodo_id_formats('https://zenodo.org/record/1234567#.X0X0X0X0X0X')
+    p parse_zenodo_id_formats('doi:10.5281/zenodo.1234567')
+    p parse_zenodo_id_formats('doi:10.5281/zenodo.1234567#.X0X0X0X0X0X')
+    p parse_zenodo_id_formats('https://doi.org/10.5281/zenodo.3732358')
+  end
+end
+
+default_command :update

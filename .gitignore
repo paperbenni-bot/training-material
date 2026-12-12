@@ -1,0 +1,51 @@
+.DS_Store
+.bundle
+.env
+_site
+_pdf
+.directory
+Gemfile
+Gemfile.backup
+Gemfile.lock
+Gemfile.lock.backup
+build
+node_modules
+miniconda.sh
+decktape-*/
+vendor
+*.swp
+.jekyll-metadata
+.jekyll-cache
+plantuml.jar
+play-*
+.vscode/*.log
+api/*.json
+# Planemo output for workflow testing
+tool_test_output*
+plnmotmp*.json
+# Planemo output for workflow autoupdate
+tools.yml
+api/**
+/.obsidian
+
+# VitePress POC
+.vitepress/dist/
+.vitepress/cache/
+.vitepress/.temp/
+.vitepress/.generated/
+
+# Generated contributor pages
+/hall-of-fame/*/
+
+# Generated tag pages + tag-based topic indexes
+/tags/
+/topics/covid19/
+/topics/elixir/
+/topics/gmod/
+/topics/one-health/
+/topics/plants/
+
+# Generated slides pages (from slides.html decks; obsolete generation path)
+topics/**/slides*.md
+assets/css/*.gen.css
+assets/css/vars.gen.css

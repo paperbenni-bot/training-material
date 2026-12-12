@@ -1,0 +1,1192 @@
+// Filesystem/metadata scanning shared by config (sidebar) and the
+// transform plugin (icons, citations, virtual topic data).
+// GTN's Ruby TopicFilter does this work in Jekyll; here it is a
+// read-only scan of topics/** + metadata/*.yaml, safe on a sparse clone.
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { execFileSync, execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { parse as parseYaml } from 'yaml'
+import { Hsluv } from 'hsluv'
+
+export interface TutorialLite {
+  slug: string
+  title: string
+  /** True owning topic (differs from the listing topic on by-tag /
+   *  tag-based topic pages, whose entries come from other topics). */
+  topic: string
+  subtopic?: string
+  level?: string
+  time_estimation?: string
+  description?: string
+  tags?: string[]
+  slides?: boolean
+  handsOn?: boolean
+  zenodo?: string
+  objectives?: string[]
+  recordings?: boolean
+  workflows?: string[]
+  funding?: string[]
+  /** Base-relative page link (kept for VitePress sidebar/byContributor). */
+  link: string
+  /** Canonical absolute links, computed once here so components never
+   *  rebuild URLs from a (possibly wrong) listing topic + slug. */
+  absLink: string
+  slidesLink?: string
+  plainLink?: string
+  faqLink?: string
+  recordingsLink?: string
+  workflowLinks?: string[]
+}
+
+export interface RecordingLite {
+  youtubeId: string
+  date?: string
+  length?: string
+  galaxyVersion?: string
+  speakers: string[]
+  captioners: string[]
+}
+
+export interface TopicMeta {
+  name: string
+  title: string
+  summary?: string
+  docker_image?: string
+  type?: string
+  topic_type?: string
+  has_references?: boolean
+  tag_based?: boolean
+  hidden?: boolean
+  gitter?: string
+  toc?: boolean
+  learning_path_cta?: string
+  learning_path_ctas?: [string, string][]
+  community_ctas?: { width?: number; description?: string; link?: string; link_text?: string; icon?: string; primary_color?: boolean }[]
+  references_list?: { authors?: string; title?: string; url?: string; year?: string }[]
+  subtopics: { id: string; title: string; description?: string }[]
+  requirements?: any[]
+  editorial_board?: string[]
+}
+
+export interface NewsItem {
+  title: string
+  date: string
+  url: string
+  excerpt?: string
+  cover?: string
+  coverAlt?: string
+  tags?: string[]
+  authors?: string[]
+  external?: string
+}
+
+export interface EventItem {
+  title: string
+  dateStart: string
+  dateEnd?: string
+  location?: string
+  external?: string
+  url: string
+  description?: string
+  tags?: string[]
+}
+
+export interface Funder {
+  id: string
+  name: string
+  url?: string
+  avatar: string
+  statement?: string
+}
+
+export interface ContributorMeta {
+  id: string
+  name: string
+  orcid?: string
+  url?: string
+  github: boolean
+  avatarUrl: string
+  bio?: string
+  joined?: string
+  lat?: number
+  lon?: number
+  contactForTraining?: boolean
+  halloffame: boolean
+}
+
+export interface GtnData {
+  topics: Record<string, TopicMeta>
+  tutorialsByTopic: Record<string, TutorialLite[]>
+  tutorialTitles: Record<string, string>
+  contributors: Record<string, ContributorMeta>
+  byContributor: Record<string, { title: string; link: string; topic: string }[]>
+  icons: Record<string, string>
+  bib: Record<string, { title?: string; author?: string; year?: string; doi?: string; url?: string }>
+  boxLabels: Record<string, string>
+  news: NewsItem[]
+  newsAll: NewsItem[]
+  events: EventItem[]
+  eventsAll: EventItem[]
+  funders: Funder[]
+  fundAssets: string[]
+  servers: { name: string; url: string }[]
+  serversFull: { name: string; url: string; id: string; human: string }[]
+  pathways: {
+    name: string
+    title: string
+    type?: string
+    priority?: number
+    description?: string
+    tags?: string[]
+    cover?: string
+    coverAlt?: string
+    draft?: boolean
+    topics?: string[]
+  }[]
+  tagColors: Record<string, string>
+  gitDates: Record<string, { pub: string; mod: string }>
+  /** Per-tutorial star ratings ingested from metadata/feedback2.yaml when
+   *  that file has been generated into the tree (see loadRatingsByPath);
+   *  keyed by repo-relative tutorial/slides path. Empty when absent. */
+  ratingsByPath: Record<string, { average: number; total: number; recent: number }>
+  reviewersByPath: Record<string, string[]>
+  whatIsPathway: { img: string; alt: string; text: string }
+  totals: { tutorials: number; topics: number; contributors: number; years: number }
+}
+
+/** Mirror _plugins/colour-tags.rb: SHA256-derived HSLuv tag colour. */
+export function colourTagHex(tag: string): string {
+  const d = BigInt('0x' + createHash('sha256').update(tag).digest('hex'))
+  const hue = Number((d >> 4n) % 360n)
+  let lightness = 75 + Number(d & 0xfn)
+  if (hue > 70 && hue < 96 && (d & 0x100n) === 0x100n) {
+    lightness += (100 - lightness) * 0.75
+  }
+  const h = new Hsluv()
+  h.hsluv_h = hue
+  h.hsluv_s = 100
+  h.hsluv_l = lightness
+  h.hsluvToHex()
+  return h.hex
+}
+
+/**
+ * Publication/modification dates per .md/.html path, mirroring
+ * _plugins/gtn/mod.rb (PublicationTimes / ModificationTimes): pub is the
+ * first commit that introduced the file (chasing renames back to the
+ * original path), mod the latest commit touching it. Computed in ONE
+ * bulk `git log --name-status -M` pass (events replayed oldest-first so
+ * a rename carries the original pub date to the new path), restricted
+ * to *.md/*.html so rename detection stays cheap on the full history.
+ *
+ * A shallow clone has no trustworthy root, so it yields no dates at
+ * all ({}), matching the old guard's intent; any git failure likewise
+ * degrades to {}. Also returns the earliest commit date seen in the
+ * same pass (site-age fallback for totals.years).
+ */
+type GitEv = { date: string; status: string; p1: string; p2?: string }
+
+function replayGitEvents(
+  events: GitEv[],
+): Record<string, { pub: string; mod: string }> {
+  const isDoc = (pp: string) => /\.(md|html)$/i.test(pp)
+  const lin: Record<string, { pub: string; mod: string }> = {}
+  // Events arrive newest-first; replay oldest-first so renames move
+  // the accumulated lineage (pub of the original add) to the new path.
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i]
+    if (ev.status === 'A') {
+      if (isDoc(ev.p1)) lin[ev.p1] = { pub: ev.date, mod: ev.date }
+    } else if (ev.status === 'M' || ev.status === 'T') {
+      if (isDoc(ev.p1)) {
+        if (lin[ev.p1]) lin[ev.p1].mod = ev.date
+        else lin[ev.p1] = { pub: ev.date, mod: ev.date }
+      }
+    } else if (ev.status === 'R' && ev.p2) {
+      const src = lin[ev.p1]
+      delete lin[ev.p1]
+      if (isDoc(ev.p2)) {
+        const pub = src ? (lin[ev.p2] && lin[ev.p2].pub < src.pub ? lin[ev.p2].pub : src.pub) : ev.date
+        lin[ev.p2] = { pub, mod: ev.date }
+      }
+    } else if (ev.status === 'C' && ev.p2) {
+      if (isDoc(ev.p2)) lin[ev.p2] = { pub: lin[ev.p1]?.pub ?? ev.date, mod: ev.date }
+    } else if (ev.status === 'D') {
+      delete lin[ev.p1]
+    }
+  }
+  return lin
+}
+
+/** Events from a committed Jekyll git cache (metadata/git-pub-*.txt /
+ *  git-mod-*.txt: `GTN_GTN:<unix>` block headers + name-status lines,
+ *  newest first). Works in shallow checkouts where live git log is
+ *  truncated. Picks the newest snapshot file. */
+function cacheGitEvents(
+  root: string,
+  kind: 'git-pub' | 'git-mod',
+): { events: GitEv[]; earliest: string | null } | null {
+  try {
+    const dir = path.join(root, 'metadata')
+    const files = fs
+      .readdirSync(dir)
+      .filter((n) => n.startsWith(kind + '-') && n.endsWith('.txt'))
+    let best: { ts: number; file: string } | null = null
+    for (const f of files) {
+      const head = fs.readFileSync(path.join(dir, f), 'utf8').split('\n', 4).join('\n')
+      const m = head.match(/GTN_GTN:(\d+)/)
+      const ts = m ? Number(m[1]) : 0
+      if (!best || ts > best.ts) best = { ts, file: f }
+    }
+    if (!best) return null
+    const events: GitEv[] = []
+    let earliest: string | null = null
+    let cur = ''
+    for (const line of fs.readFileSync(path.join(dir, best.file), 'utf8').split('\n')) {
+      const hm = line.match(/^GTN_GTN:(\d+)\s*$/)
+      if (hm) {
+        cur = new Date(Number(hm[1]) * 1000).toISOString().slice(0, 10)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(cur) && (!earliest || cur < earliest)) earliest = cur
+        continue
+      }
+      if (!cur || !line.includes('\t')) continue
+      const parts = line.split('\t')
+      const status = parts[0] || ''
+      if ((status.startsWith('R') || status.startsWith('C')) && parts.length >= 3) {
+        events.push({ date: cur, status: status[0], p1: parts[1], p2: parts[2] })
+      } else if (parts.length >= 2) {
+        events.push({ date: cur, status: status[0], p1: parts[1] })
+      }
+    }
+    return events.length ? { events, earliest } : null
+  } catch {
+    return null
+  }
+}
+
+function gitHistory(root: string): {
+  dates: Record<string, { pub: string; mod: string }>
+  earliest: string | null
+} {
+  const empty = { dates: {}, earliest: null as string | null }
+  try {
+    let out = ''
+    try {
+      const isShallow =
+        fs.existsSync(path.join(root, '.git', 'shallow')) ||
+        execFileSync('git', ['rev-parse', '--is-shallow-repository'], {
+          cwd: root,
+          timeout: 15000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
+          .toString()
+          .trim() === 'true'
+      if (!isShallow) {
+        out = execFileSync(
+          'git',
+          [
+            '-c',
+            'core.quotePath=false',
+            'log',
+            '--pretty=format:__C__%ci',
+            '--name-status',
+            '-M',
+            '--diff-filter=AMRCD',
+            '--',
+            '*.md',
+            '*.html',
+          ],
+          { cwd: root, timeout: 30000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
+        ).toString()
+      }
+    } catch {}
+    if (out) {
+      const events: GitEv[] = []
+      let cur = ''
+      let earliest: string | null = null
+      for (const line of out.split('\n')) {
+        if (line.startsWith('__C__')) {
+          cur = line.slice(5, 15)
+          if (/^\d{4}-\d{2}-\d{2}$/.test(cur) && (!earliest || cur < earliest)) earliest = cur
+        } else if (cur && line.includes('\t')) {
+          const parts = line.split('\t')
+          const status = parts[0] || ''
+          const clean = (s: string) => (s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s)
+          if ((status.startsWith('R') || status.startsWith('C')) && parts.length >= 3) {
+            events.push({ date: cur, status: status[0], p1: clean(parts[1]), p2: clean(parts[2]) })
+          } else if (parts.length >= 2) {
+            events.push({ date: cur, status: status[0], p1: clean(parts[1]) })
+          }
+        }
+      }
+      if (events.length) return { dates: replayGitEvents(events), earliest }
+    }
+    // Fallback: committed Jekyll git caches (shallow checkouts).
+    const pub = cacheGitEvents(root, 'git-pub')
+    if (pub) {
+      const lin = replayGitEvents(pub.events)
+      const mod = cacheGitEvents(root, 'git-mod')
+      if (mod) {
+        const modLin = replayGitEvents(mod.events)
+        for (const k of Object.keys(modLin)) {
+          lin[k] = { pub: lin[k]?.pub ?? modLin[k].pub, mod: modLin[k].mod }
+        }
+      }
+      return { dates: lin, earliest: pub.earliest }
+    }
+    return empty
+  } catch {
+    return empty
+  }
+}
+
+export function gitDates(root: string): Record<string, { pub: string; mod: string }> {
+  return gitHistory(root).dates
+}
+
+/**
+ * Per-tutorial ratings from metadata/feedback2.yaml — the file
+ * bin/prepare_feedback.rb writes from the Google-Sheets feedback export
+ * (Jekyll reads it as site.data['feedback2'] via data_dir: metadata).
+ * That pipeline only runs at Jekyll deploy time (see
+ * .github/workflows/deploy.yml); the yaml is NOT committed, so in a
+ * plain checkout this returns {} and headers hide the Rating line.
+ * When the file has been generated into the tree (deploy CI), ingest it
+ * with the same semantics as _plugins/gtn.rb:
+ *   total   = all (English / matching-lang) feedbacks for the tutorial
+ *   recent  = feedbacks with pro or con text from the last 365 days
+ *   average = mean rating over `recent`, falling back to all-time
+ *             when there are no recent ratings (get_rating_recent),
+ *             rounded to 1 decimal (get_rating).
+ * Keyed by repo-relative paths for both tutorial.md and slides.html
+ * (translated variants under tutorial_<LANG>.md / slides_<LANG>.html).
+ */
+function loadRatingsByPath(root: string): GtnData['ratingsByPath'] {
+  const out: GtnData['ratingsByPath'] = {}
+  try {
+    const raw = parseYaml(fs.readFileSync(path.join(root, 'metadata', 'feedback2.yaml'), 'utf8')) as any
+    if (!raw || typeof raw !== 'object') return out
+    const cutoff = Date.now() - 365 * 24 * 60 * 60 * 1000
+    const slugRe = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+    for (const [topic, byTutorial] of Object.entries<any>(raw)) {
+      if (!slugRe.test(topic) || !byTutorial || typeof byTutorial !== 'object') continue
+      for (const [tutorial, feedbacks] of Object.entries<any>(byTutorial)) {
+        if (!slugRe.test(tutorial) || !Array.isArray(feedbacks)) continue
+        // Group by language: null/absent/'en' is the default (English)
+        // group, as in get_feedbacks; other codes key translated pages.
+        const groups = new Map<string, any[]>()
+        for (const f of feedbacks) {
+          if (!f || typeof f !== 'object') continue
+          const lang = f.lang ? String(f.lang).toLowerCase() : ''
+          const key = lang === 'en' ? '' : lang
+          ;(groups.get(key) ?? groups.set(key, []).get(key)!).push(f)
+        }
+        for (const [lang, entries] of groups) {
+          const rated = entries.filter(
+            (f: any) => f.rating !== null && f.rating !== undefined && f.rating !== '' && Number.isFinite(Number(f.rating)),
+          )
+          if (!rated.length) continue
+          const hasText = (f: any) =>
+            (typeof f.pro === 'string' && f.pro.length > 0) ||
+            (typeof f.con === 'string' && f.con.length > 0)
+          const recentRated = rated.filter((f: any) => {
+            if (!hasText(f)) return false
+            const t = Date.parse(dateStr(f.date))
+            return Number.isFinite(t) && t > cutoff
+          })
+          const mean = (list: any[]) => list.reduce((s: number, f: any) => s + Number(f.rating), 0) / list.length
+          const average = Math.round(mean(recentRated.length ? recentRated : rated) * 10) / 10
+          const rec = { average, total: rated.length, recent: recentRated.length }
+          const dir = `topics/${topic}/tutorials/${tutorial}`
+          if (!lang) {
+            out[`${dir}/tutorial.md`] = rec
+            out[`${dir}/slides.html`] = rec
+          } else if (/^[a-z][a-z-]*$/.test(lang)) {
+            out[`${dir}/tutorial_${lang.toUpperCase()}.md`] = rec
+            out[`${dir}/slides_${lang.toUpperCase()}.html`] = rec
+          }
+        }
+      }
+    }
+  } catch {}
+  return out
+}
+
+function avatarUrlFor(
+  ent: any,
+  id: string,
+  fundAssets?: string[],
+): string {
+  if (ent?.avatar) {
+    const a = String(ent.avatar)
+    if (fundAssets && a.startsWith('/training-material/')) {
+      fundAssets.push(a.slice('/training-material/'.length))
+    }
+    return a
+  }
+  if (ent?.github !== false) return `https://avatars.githubusercontent.com/${id}?s=72`
+  fundAssets?.push('assets/images/avatar.png')
+  return '/training-material/assets/images/avatar.png'
+}
+
+function stripHtml(s: string): string {
+  return s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/** Escape HTML, then turn markdown links into anchors (for summaries
+ *  and CTA descriptions rendered with v-html). */
+function mdLinkify(s: string): string {
+  // A few authored summaries embed <br>/<img> (e.g. EU flag); pass those
+  // through (img attributes allow-listed) instead of escaping them raw.
+  const held: string[] = []
+  const hold = (html: string) => {
+    held.push(html)
+    return `\u0001${held.length - 1}\u0001`
+  }
+  const withHeld = s
+    // Authored summaries occasionally embed Jekyll {% link %} tags:
+    // substitute the resolved URL so surrounding [text](url)/href use works.
+    .replace(/\{%-?\s*link\s+([^%]+?)\s*-?%\}/g, (_m, p) => {
+      const path = String(p).trim().replace(/^\//, '')
+      const url = path.endsWith('.md')
+        ? '/training-material/' + path.slice(0, -3).replace(/\/index$/, '/') + (path.endsWith('/index.md') ? '' : '.html')
+        : '/training-material/' + path
+      return url
+    })
+    .replace(/<br\s*\/?>/gi, () => hold('<br>'))
+    .replace(/<img\b([^>]*)>/gi, (_m, attrs: string) => {
+      const keep: Record<string, string> = {}
+      for (const am of attrs.matchAll(/([\w-]+)\s*=\s*"([^"]*)"|([\w-]+)\s*=\s*'([^']*)'/g)) {
+        const k = (am[1] || am[3] || '').toLowerCase()
+        if (['src', 'alt', 'style', 'class'].includes(k)) {
+          keep[k] = (am[2] ?? am[4] ?? '').replace(/"/g, '&quot;')
+        }
+      }
+      if (!keep.src) return ''
+      const attr = Object.entries(keep)
+        .map(([k, v]) => ` ${k}="${v}"`)
+        .join('')
+      return hold(`<img${attr}>`)
+    })
+  const esc = withHeld
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+  const linked = esc
+    .replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+  return linked.replace(/\u0001(\d+)\u0001/g, (_m, i) => held[Number(i)])
+}
+
+function dateStr(v: any): string {
+  if (v instanceof Date) return v.toISOString().slice(0, 10)
+  return String(v ?? '').slice(0, 10)
+}
+
+let cache: GtnData | null = null
+
+export function onlyTopics(): string[] | null {
+  const raw = process.env.GTN_ONLY_TOPIC || process.env.GTN_ONLY_TOPICS
+  if (!raw) return null
+  return raw.split(',').map((s) => s.trim()).filter(Boolean)
+}
+
+/** Parse YAML, tolerating one observed authoring error: an unclosed
+ *  double-quoted scalar whose continuation lines run into the next
+ *  top-level key (metadata/contributing.yaml `summary:`). The strict
+ *  parser rejects the whole file, which silently dropped the entire
+ *  topic; close the scalar at the last line before the next key and
+ *  retry. Returns null when the text is still unparseable. */
+export function parseYamlTolerant(text: string): any {
+  try {
+    return parseYaml(text)
+  } catch {
+    const lines = text.split('\n')
+    const out: string[] = []
+    let inDq = false
+    for (const line of lines) {
+      if (inDq && /^[\w][\w-]*:(?:\s|$)/.test(line)) {
+        // New top-level key while a double-quoted scalar is still open:
+        // close the scalar at the end of the previous line.
+        out[out.length - 1] += '"'
+        inDq = false
+        out.push(line)
+        continue
+      }
+      const quotes = (line.match(/(?<!\\)"/g) || []).length
+      if (inDq) {
+        // Continuation line of a multi-line double-quoted scalar: YAML
+        // requires it to be indented past the parent key.
+        out.push('  ' + line)
+      } else {
+        out.push(line)
+      }
+      if (quotes % 2 === 1) inDq = !inDq
+    }
+    if (inDq && out.length) out[out.length - 1] += '"'
+    try {
+      return parseYaml(out.join('\n'))
+    } catch {
+      return null
+    }
+  }
+}
+
+export function parseFrontmatter(text: string): { fm: Record<string, any>; body: string } {
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
+  if (!m) return { fm: {}, body: text }
+  let fm: Record<string, any> = {}
+  try {
+    fm = (parseYaml(m[1]) as Record<string, any>) || {}
+  } catch {
+    fm = {}
+  }
+  return { fm, body: text.slice(m[0].length) }
+}
+
+function readFm(file: string): Record<string, any> {
+  try {
+    return parseFrontmatter(fs.readFileSync(file, 'utf8')).fm
+  } catch {
+    return {}
+  }
+}
+
+function parseBibFile(file: string, out: GtnData['bib']) {
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch {
+    return
+  }
+  // Capture the entry type (for CSL branch selection via `bibtype`) and
+  // parse braced, quoted and bare values alike: many GTN entries use
+  // bare `year = 2015` / `volume = 13`, which the old braced-only field
+  // regex silently dropped. Brace counting keeps nested values (e.g.
+  // abstracts) aligned with the fields that follow them.
+  const entryRe = /@([A-Za-z]+)\s*\{\s*([^,\s]+)\s*,/g
+  let m: RegExpExecArray | null
+  while ((m = entryRe.exec(text))) {
+    const bibtype = m[1].toLowerCase()
+    const key = m[2].trim()
+    let i = entryRe.lastIndex
+    const bodyStart = i
+    let depth = 1
+    while (i < text.length && depth > 0) {
+      if (text[i] === '{') depth++
+      else if (text[i] === '}') {
+        depth--
+        if (depth === 0) break
+      }
+      i++
+    }
+    const body = text.slice(bodyStart, i)
+    entryRe.lastIndex = i + 1
+    if (bibtype === 'string' || bibtype === 'preamble' || bibtype === 'comment') continue
+    if (out[key]) continue
+    const fields: Record<string, string> = { bibtype }
+    let p = 0
+    while (p < body.length) {
+      while (p < body.length && /[\s,]/.test(body[p])) p++
+      if (p >= body.length) break
+      const nameM = /^[A-Za-z][\w-]*/.exec(body.slice(p))
+      if (!nameM) {
+        p++
+        continue
+      }
+      const fname = nameM[0].toLowerCase()
+      p += nameM[0].length
+      while (p < body.length && /\s/.test(body[p])) p++
+      if (body[p] !== '=') continue
+      p++
+      while (p < body.length && /\s/.test(body[p])) p++
+      let value = ''
+      if (body[p] === '{') {
+        p++
+        const vStart = p
+        let d = 1
+        while (p < body.length && d > 0) {
+          if (body[p] === '{') d++
+          else if (body[p] === '}') {
+            d--
+            if (d === 0) break
+          }
+          p++
+        }
+        value = body.slice(vStart, p)
+        if (body[p] === '}') p++
+      } else if (body[p] === '"') {
+        p++
+        const vStart = p
+        let d = 0
+        while (p < body.length) {
+          const c = body[p]
+          if (c === '\\') {
+            p += 2
+            continue
+          }
+          if (c === '{') d++
+          else if (c === '}') {
+            if (d > 0) d--
+          } else if (c === '"' && d === 0) break
+          p++
+        }
+        value = body.slice(vStart, p)
+        if (body[p] === '"') p++
+      } else {
+        const vStart = p
+        while (p < body.length && body[p] !== ',') p++
+        value = body.slice(vStart, p)
+      }
+      fields[fname] = value.replace(/\s+/g, ' ').trim()
+    }
+    out[key] = fields as any
+  }
+}
+
+function walk(dir: string, ext: string, acc: string[] = []): string[] {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return acc
+  }
+  for (const e of entries) {
+    const p = path.join(dir, e.name)
+    if (e.isDirectory()) {
+      if (e.name === 'node_modules' || e.name.startsWith('.')) continue
+      walk(p, ext, acc)
+    } else if (e.name.endsWith(ext)) acc.push(p)
+  }
+  return acc
+}
+
+export function scanSite(root: string): GtnData {
+  if (cache) return cache
+  const only = onlyTopics()
+  const data: GtnData = {
+    topics: {},
+    tutorialsByTopic: {},
+    tutorialTitles: {},
+    contributors: {},
+    byContributor: {},
+    icons: {},
+    bib: {},
+    boxLabels: {},
+    news: [],
+    newsAll: [],
+    events: [],
+    eventsAll: [],
+    funders: [],
+    fundAssets: [],
+    servers: [],
+    // Mirrors _plugins/gtn/usegalaxy.rb @@SERVERS
+    serversFull: [
+      { name: 'UseGalaxy.eu', url: 'https://usegalaxy.eu', id: 'eu', human: 'Galaxy Europe' },
+      { name: 'UseGalaxy.org', url: 'https://usegalaxy.org', id: 'us', human: 'Galaxy Main' },
+      { name: 'UseGalaxy.org.au', url: 'https://usegalaxy.org.au', id: 'au', human: 'Galaxy Australia' },
+      { name: 'UseGalaxy.fr', url: 'https://usegalaxy.fr', id: 'fr', human: 'Galaxy France' },
+      { name: 'UseGalaxy.ca', url: 'https://usegalaxy.ca', id: 'ca', human: 'Galaxy Canada' },
+    ],
+    pathways: [],
+    tagColors: {},
+    gitDates: {},
+    ratingsByPath: {},
+    reviewersByPath: {},
+    whatIsPathway: { img: '', alt: '', text: '' },
+    totals: { tutorials: 0, topics: 0, contributors: 0, years: 0 },
+  }
+
+  // icon-tag map from _config.yml ("icon-tag:" section)
+  try {
+    const cfg = parseYaml(fs.readFileSync(path.join(root, '_config.yml'), 'utf8')) as any
+    data.icons = cfg?.['icon-tag'] || {}
+  } catch {}
+
+  // box labels from metadata/lang/en.yml
+  try {
+    const lang = parseYaml(fs.readFileSync(path.join(root, 'metadata/lang/en.yml'), 'utf8')) as any
+    data.boxLabels = lang?.en || lang || {}
+  } catch {}
+
+  // contributors (userid -> record) from CONTRIBUTORS.yaml
+  // (a map keyed by userid; tolerate an array shape too)
+  try {
+    const c = parseYaml(fs.readFileSync(path.join(root, 'CONTRIBUTORS.yaml'), 'utf8')) as any
+    const add = (id: string, p: any) => {
+      if (!id || id.startsWith('contributor')) return // template placeholders
+      data.contributors[id] = {
+        id,
+        name: String(p?.name || id),
+        orcid: p?.orcid ? String(p.orcid) : undefined,
+        url: p?.url ? String(p.url) : undefined,
+        github: p?.github !== false,
+        avatarUrl: avatarUrlFor(p, id, data.fundAssets),
+        bio: p?.bio ? stripHtml(String(p.bio)) : undefined,
+        joined: p?.joined ? String(p.joined).slice(0, 7) : undefined,
+        lat: typeof p?.location?.lat === 'number' ? p.location.lat : undefined,
+        lon: typeof p?.location?.lon === 'number' ? p.location.lon : undefined,
+        contactForTraining: p?.contact_for_training === true,
+        halloffame: p?.['gtn-halloffame'] !== 'no',
+      }
+    }
+    if (Array.isArray(c)) {
+      for (const p of c) if (p?.userid) add(String(p.userid), p)
+    } else if (c && typeof c === 'object') {
+      for (const [id, p] of Object.entries<any>(c)) add(id, p)
+    }
+  } catch {}
+
+  // Reviewers per page path, mirroring _plugins/author-page.rb: ingested
+  // from the committed GitHub PR snapshot (metadata/github.yml). Keys are
+  // repo-relative paths; logins canonicalized to contributor ids when known.
+  try {
+    const gh = parseYaml(fs.readFileSync(path.join(root, 'metadata/github.yml'), 'utf8')) as any
+    const byLower = new Map(
+      Object.keys(data.contributors).map((k) => [k.toLowerCase(), k] as const),
+    )
+    if (gh && typeof gh === 'object') {
+      for (const pr of Object.values<any>(gh)) {
+        const reviewers: string[] = []
+        for (const rev of pr?.reviews || []) {
+          const login = rev?.author?.login ? String(rev.author.login) : ''
+          if (!login || login === 'github-actions') continue
+          const canon = byLower.get(login.toLowerCase()) || login
+          if (!reviewers.includes(canon)) reviewers.push(canon)
+        }
+        if (!reviewers.length) continue
+        for (const f of pr?.files || []) {
+          const p = f?.path ? String(f.path) : ''
+          if (!/\.(md|html)$/.test(p)) continue
+          const list = (data.reviewersByPath[p] ||= [])
+          for (const r of reviewers) if (!list.includes(r)) list.push(r)
+        }
+      }
+    }
+  } catch {}
+
+  // topics from metadata/<topic>.yaml
+  const metaDir = path.join(root, 'metadata')
+  for (const file of walk(metaDir, '.yaml')) {
+    if (path.basename(file) === 'contributors.yaml') continue
+    let y: any
+    try {
+      y = parseYamlTolerant(fs.readFileSync(file, 'utf8'))
+    } catch {
+      continue
+    }
+    if (!y) continue
+    if (!y?.name || !y?.title) continue
+    if (!y.editorial_board && !fs.existsSync(path.join(root, 'topics', y.name))) continue
+    if (only && !only.includes(y.name)) continue
+    data.topics[y.name] = {
+      name: y.name,
+      title: y.title,
+      summary: y.summary ? mdLinkify(String(y.summary)) : undefined,
+      docker_image: y.docker_image,
+      type: y.type ? String(y.type) : undefined,
+      topic_type: y.topic_type ? String(y.topic_type) : undefined,
+      has_references: Array.isArray(y.references) && y.references.length > 0,
+      tag_based: y.tag_based === true,
+      gitter: y.gitter ? String(y.gitter) : undefined,
+      toc: y.toc === true,
+      learning_path_cta: y.learning_path_cta ? String(y.learning_path_cta) : undefined,
+      learning_path_ctas: Array.isArray(y.learning_path_ctas)
+        ? y.learning_path_ctas.map((c: any) => [String(c[0]), String(c[1])] as [string, string])
+        : undefined,
+      community_ctas: Array.isArray(y.community_ctas)
+        ? y.community_ctas.map((c: any) => ({
+            width: c?.width,
+            description: c?.description ? mdLinkify(String(c.description)) : undefined,
+            link: c?.link ? String(c.link) : undefined,
+            link_text: c?.link_text ? String(c.link_text) : undefined,
+            icon: c?.icon ? String(c.icon) : undefined,
+            primary_color: !!c?.primary_color,
+          }))
+        : undefined,
+      references_list: Array.isArray(y.references)
+        ? y.references.map((r: any) => ({
+            authors: r?.authors ? String(r.authors) : undefined,
+            title: r?.title ? String(r.title) : undefined,
+            url: r?.url ? String(r.url) : undefined,
+            year: r?.year ? String(r.year) : undefined,
+          }))
+        : undefined,
+      subtopics: Array.isArray(y.subtopics) ? y.subtopics : [],
+      requirements: y.requirements,
+      editorial_board: y.editorial_board,
+    }
+  }
+
+  // tutorials by scanning topics/<topic>/tutorials/<slug>/tutorial.md
+  const topicsDir = path.join(root, 'topics')
+  for (const topicName of Object.keys(data.topics).sort()) {
+    const tutDir = path.join(topicsDir, topicName, 'tutorials')
+    const list: TutorialLite[] = []
+    let slugs: string[] = []
+    try {
+      slugs = fs.readdirSync(tutDir).filter((d) => fs.statSync(path.join(tutDir, d)).isDirectory())
+    } catch {}
+    for (const slug of slugs.sort()) {
+      const lessonDir = path.join(tutDir, slug)
+      const tutorialFile = path.join(lessonDir, 'tutorial.md')
+      const slidesFile = path.join(lessonDir, 'slides.html')
+      const hasTutorial = fs.existsSync(tutorialFile)
+      const hasSlides = fs.existsSync(slidesFile)
+      if (!hasTutorial && !hasSlides) continue
+      const fm = readFm(hasTutorial ? tutorialFile : slidesFile)
+      // Record titles even for drafts so requirement links can resolve
+      // human titles for draft lessons (excluded from listings below).
+      if (fm.title) data.tutorialTitles[`${topicName}/${slug}`] = String(fm.title)
+      if (fm.draft === true || fm.draft === 'true') continue
+      const wfNames = hasTutorial
+        ? (() => {
+            try {
+              return fs
+                .readdirSync(path.join(tutDir, slug, 'workflows'))
+                .filter((f) => f.endsWith('.ga'))
+                .sort()
+            } catch {
+              return undefined
+            }
+          })()
+        : undefined
+      const baseRel = `/topics/${topicName}/tutorials/${slug}`
+      const lite: TutorialLite = {
+        slug,
+        topic: topicName,
+        title: hasTutorial
+          ? String(fm.title || slug)
+          : stripHtml(String(fm.title || slug)),
+        subtopic: fm.subtopic ? String(fm.subtopic) : undefined,
+        level: fm.level ? String(fm.level) : undefined,
+        time_estimation: fm.time_estimation ? String(fm.time_estimation) : undefined,
+        description: fm.description ? stripHtml(String(fm.description)) : undefined,
+        tags: Array.isArray(fm.tags) ? fm.tags.map(String) : undefined,
+        slides: hasSlides,
+        handsOn: hasTutorial,
+        zenodo: fm.zenodo_link ? String(fm.zenodo_link) : undefined,
+        objectives: Array.isArray(fm.objectives) ? fm.objectives.map(String) : undefined,
+        recordings: hasTutorial
+          ? !!(fm.recordings?.length || fm.slide_recordings?.length)
+          : false,
+        workflows: wfNames,
+        funding: Array.isArray(fm.contributions?.funding)
+          ? fm.contributions.funding.map(String)
+          : undefined,
+        link: hasTutorial ? `${baseRel}/tutorial.html` : `${baseRel}/slides.html`,
+        absLink: hasTutorial
+          ? `/training-material${baseRel}/tutorial.html`
+          : `/training-material${baseRel}/slides.html`,
+        slidesLink: hasSlides ? `/training-material${baseRel}/slides.html` : undefined,
+        plainLink: hasSlides ? `/training-material${baseRel}/slides-plain.html` : undefined,
+        faqLink: fs.existsSync(path.join(lessonDir, 'faqs', 'index.md'))
+          ? `/training-material${baseRel}/faqs/`
+          : undefined,
+        recordingsLink: hasTutorial && (fm.recordings?.length || fm.slide_recordings?.length)
+          ? `/training-material${baseRel}/tutorial.html#recordings`
+          : undefined,
+        workflowLinks: wfNames?.length
+          ? wfNames.map((w) => `/training-material${baseRel}/workflows/${w}`)
+          : undefined,
+      }
+      list.push(lite)
+      // index tutorials by contributor (authorship + contributors)
+      const ids = new Set<string>()
+      const collect = (v: any) => {
+        if (Array.isArray(v)) {
+          for (const x of v) {
+            const id = typeof x === 'string' ? x : x?.userid || x?.id
+            if (id) ids.add(String(id))
+          }
+        }
+      }
+      collect(fm.contributions?.authorship)
+      collect(fm.contributors)
+      for (const id of ids) {
+        const canonical =
+          data.contributors[id] || data.contributors[Object.keys(data.contributors).find((k) => k.toLowerCase() === id.toLowerCase()) || '']
+        const key = canonical ? canonical.id : id
+        ;(data.byContributor[key] ||= []).push({
+          title: lite.title,
+          link: lite.absLink,
+          topic: topicName,
+        })
+      }
+    }
+    list.sort((a, b) => a.title.localeCompare(b.title))
+    data.tutorialsByTopic[topicName] = list
+  }
+
+  // global bibliography, mirroring _plugins/gtn/scholar.rb discover_bib
+  for (const base of ['topics', 'faqs', 'learning-pathways', 'news']) {
+    for (const f of walk(path.join(root, base), '.bib')) parseBibFile(f, data.bib)
+  }
+
+  // news posts (newest first)
+  const newsDir = path.join(root, 'news', '_posts')
+  const newsItems: NewsItem[] = []
+  for (const file of walk(newsDir, '.md')) {
+    const base = path.basename(file)
+    const dm = base.match(/^(\d{4}-\d{2}-\d{2})-/)
+    if (!dm) continue
+    const parsed = parseFrontmatter(fs.readFileSync(file, 'utf8'))
+    const fm = parsed.fm
+    if (fm.draft === true || fm.draft === 'true') continue
+    const firstPara = parsed.body
+      .split(/\n\s*\n/)
+      .map((p) => p.trim())
+      .find((p) => p && !p.startsWith('#') && !p.startsWith('!') && !p.startsWith('<'))
+    const excerpt = firstPara
+      ? stripHtml(firstPara.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>]/g, '')).slice(0, 220)
+      : undefined
+    const tags: string[] = Array.isArray(fm.tags) ? fm.tags.map(String) : []
+    let cover: string
+    let coverAlt: string
+    if (fm.cover) {
+      cover = String(fm.cover)
+      coverAlt = fm.coveralt ? String(fm.coveralt) : ''
+    } else if (tags.includes('cofest')) {
+      cover = '/assets/images/cofest.png'
+      coverAlt = "CoFest logo with two generic people shapes conversing next to the GTN logo and text 'gtn cofest'"
+    } else if (tags.includes('galaxy')) {
+      cover = '/assets/images/GalaxyNews.png'
+      coverAlt = "Galaxy News logo on dark blue background with Galaxy logo and words 'Galaxy News'"
+    } else if (tags.includes('gat')) {
+      cover = '/assets/images/gat.png'
+      coverAlt = "GTN Logo on a spiral galaxy background with text 'galaxy admin training'"
+    } else {
+      cover = '/assets/images/GTNLogo1000.png'
+      coverAlt = 'GTN logo with a multi-coloured star and the words Galaxy Training Network'
+    }
+    if (!/^https?:\/\//.test(cover)) {
+      cover = '/training-material/' + cover.replace(/^\//, '')
+      if (!cover.startsWith('http')) data.fundAssets.push(cover.slice('/training-material/'.length))
+    }
+    newsItems.push({
+      title: String(fm.title || base.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.md$/, '')),
+      date: dm[1],
+      url: `/news/_posts/${base.replace(/\.md$/, '.html')}`,
+      excerpt,
+      cover,
+      coverAlt,
+      tags,
+      authors: Array.isArray(fm.contributions?.authorship)
+        ? fm.contributions.authorship.map((x: any) => String(typeof x === 'object' ? x?.userid ?? x?.id ?? '' : x)).filter(Boolean)
+        : undefined,
+      // News posts flag external content with `external: true` + `link:`;
+      // events use a URL string. Never propagate the boolean as a URL.
+      external:
+        typeof fm.external === 'string' && /^https?:\/\//.test(fm.external)
+          ? fm.external
+          : (fm.external === true || fm.external === 'true') && typeof fm.link === 'string'
+            ? fm.link
+            : undefined,
+    })
+  }
+  newsItems.sort((a, b) => b.date.localeCompare(a.date))
+  data.news = newsItems.slice(0, 8)
+  data.newsAll = newsItems
+
+  // events (all; homepage + events index group by state client-side)
+  const today = new Date().toISOString().slice(0, 10)
+  const eventItems: EventItem[] = []
+  for (const file of walk(path.join(root, 'events'), '.md')) {
+    const fm = readFm(file)
+    const layout = String(fm.layout || '')
+    if (!layout.startsWith('event')) continue
+    if (fm.draft === true || fm.draft === 'true') continue
+    if (!fm.date_start) continue
+    const rel = path.relative(root, file)
+    const locRaw = fm.location ?? fm.event_location
+    const location =
+      typeof locRaw === 'string'
+        ? locRaw
+        : locRaw && typeof locRaw === 'object'
+          ? [locRaw.name, locRaw.address].filter(Boolean).join(', ') || undefined
+          : undefined
+    eventItems.push({
+      title: String(fm.title || path.basename(file)),
+      dateStart: dateStr(fm.date_start),
+      dateEnd: fm.date_end ? dateStr(fm.date_end) : undefined,
+      location,
+      external:
+        typeof fm.external === 'string' && /^https?:\/\//.test(fm.external)
+          ? fm.external
+          : undefined,
+      url: '/' + rel.replace(/\.md$/, '.html'),
+      description: fm.description
+        ? stripHtml(String(fm.description)).slice(0, 240)
+        : undefined,
+      tags: Array.isArray(fm.tags) ? fm.tags.map(String) : undefined,
+    })
+  }
+  eventItems.sort((a, b) => a.dateStart.localeCompare(b.dateStart))
+  data.eventsAll = eventItems
+  data.events = eventItems.filter((e) => (e.dateEnd || e.dateStart) >= today).slice(0, 5)
+
+  // supported Galaxy servers (nav dropdown)
+  try {
+    const gs = parseYaml(fs.readFileSync(path.join(root, 'metadata/galaxy-servers.yaml'), 'utf8')) as any
+    if (Array.isArray(gs?.galaxies)) {
+      data.servers = gs.galaxies
+        .filter((g: any) => g?.name && g?.url)
+        .map((g: any) => ({ name: String(g.name), url: String(g.url) }))
+    }
+  } catch {}
+
+  // learning pathways
+  for (const file of walk(path.join(root, 'learning-pathways'), '.md')) {
+    const fm = readFm(file)
+    if (String(fm.layout || '') !== 'learning-pathway') continue
+    const coverRaw = fm['cover-image'] ? String(fm['cover-image']) : '/assets/images/GTNLogo1000.png'
+    if (!/^https?:\/\//.test(coverRaw)) {
+      data.fundAssets.push(coverRaw.replace(/^\//, ''))
+    }
+    data.pathways.push({
+      name: path.basename(file).replace(/\.md$/, ''),
+      title: String(fm.title || path.basename(file)),
+      type: fm.type ? String(fm.type) : undefined,
+      priority: typeof fm.priority === 'number' ? fm.priority : undefined,
+      description: fm.description ? stripHtml(String(fm.description)) : undefined,
+      tags: Array.isArray(fm.tags) ? fm.tags.map(String) : undefined,
+      cover: /^https?:\/\//.test(coverRaw) ? coverRaw : '/training-material/' + coverRaw.replace(/^\//, ''),
+      topics: Array.isArray(fm.topics) ? fm.topics.map(String) : undefined,
+      coverAlt: fm['cover-image-alt']
+        ? String(fm['cover-image-alt'])
+        : 'GTN logo with a multi-coloured star and the words Galaxy Training Network',
+      draft: fm.draft === true || fm.draft === 'true',
+    })
+  }
+  data.pathways.sort(
+    (a, b) => (a.priority ?? 999) - (b.priority ?? 999) || a.title.localeCompare(b.title),
+  )
+
+  // funders (grants + organisations) with avatar resolution mirroring
+  // _plugins/gtn.rb fetch_entity_avatar_url
+  const loadFunders = (file: string) => {
+    try {
+      const y = parseYaml(fs.readFileSync(path.join(root, file), 'utf8')) as any
+      if (!y || typeof y !== 'object') return
+      for (const [id, e] of Object.entries(y)) {
+        if (id === 'an-example') continue
+        const ent = e as any
+        let avatar: string
+        if (ent.avatar) {
+          avatar = String(ent.avatar)
+          if (avatar.startsWith('/training-material/')) {
+            data.fundAssets.push(avatar.slice('/training-material/'.length))
+          }
+        } else if (ent.github !== false) {
+          avatar = `https://avatars.githubusercontent.com/${id}?s=170`
+        } else {
+          avatar = '/training-material/assets/images/avatar.png'
+          data.fundAssets.push('assets/images/avatar.png')
+        }
+        data.funders.push({
+          id,
+          name: String(ent.short_name || ent.name || id),
+          url: ent.url ? String(ent.url) : undefined,
+          avatar,
+          statement: ent.funding_statement ? stripHtml(String(ent.funding_statement)) : undefined,
+        })
+      }
+    } catch {}
+  }
+  loadFunders('GRANTS.yaml')
+  loadFunders('ORGANISATIONS.yaml')
+
+  // by-tag synthetic topics + tag-based metadata topics (mirrors
+  // _plugins/by-tag-pages.rb and synthetic tag_based topics)
+  const allTutorials: TutorialLite[] = Object.values(data.tutorialsByTopic).flat()
+  const allTags = new Set<string>()
+  for (const t of allTutorials) for (const tag of t.tags || []) allTags.add(tag)
+  for (const tag of allTags) {
+    const name = `by_tag_${tag}`
+    data.topics[name] = {
+      name,
+      title: tag,
+      summary: `Tutorials covering ${tag}`,
+      type: 'use',
+      tag_based: true,
+      hidden: true,
+      subtopics: [],
+    }
+    data.tutorialsByTopic[name] = allTutorials.filter((t) => (t.tags || []).includes(tag))
+  }
+  for (const topic of Object.values(data.topics)) {
+    if (topic.tag_based && !topic.name.startsWith('by_tag_')) {
+      data.tutorialsByTopic[topic.name] = allTutorials.filter((t) =>
+        (t.tags || []).includes(topic.name),
+      )
+    }
+  }
+
+  // tag colours (mirrors _plugins/colour-tags.rb)
+  const tagSet = new Set<string>([...allTags])
+  for (const n of data.newsAll) for (const t of n.tags || []) tagSet.add(t)
+  for (const p of data.pathways) for (const t of p.tags || []) tagSet.add(t)
+  for (const tag of tagSet) data.tagColors[tag] = colourTagHex(tag)
+
+  const gitHist = gitHistory(root)
+  data.gitDates = gitHist.dates
+  data.ratingsByPath = loadRatingsByPath(root)
+
+  // Homepage hero illustrations are referenced by URL from HomeSections
+  // (not bundled imports, so sparse trees without assets/images build);
+  // register them for copying into dist.
+  for (const a of [
+    'assets/images/galaxy-for-scientists.svg',
+    'assets/images/galaxy-for-admins.svg',
+    'assets/images/galaxy-for-developers.svg',
+    'assets/images/galaxy-for-trainers.svg',
+  ]) {
+    if (!data.fundAssets.includes(a)) data.fundAssets.push(a)
+  }
+
+  // "What is a learning pathway?" snippet (image + text), structured
+  try {
+    const raw = fs.readFileSync(path.join(root, 'faqs/gtn/what-is-a-learning-pathway.md'), 'utf8')
+    const body = parseFrontmatter(raw).body.replace(/\{\{\s*site\.baseurl\s*\}\}/g, '/training-material')
+    const imgM = body.match(/<img[^>]*\ssrc="([^"]+)"[^>]*>/i)
+    const altM = body.match(/<img[^>]*\salt="([^"]*)"/i)
+    if (imgM) {
+      data.whatIsPathway.img = imgM[1]
+      data.whatIsPathway.alt = altM?.[1] || ''
+      if (!/^https?:\/\//.test(imgM[1])) {
+        data.fundAssets.push(imgM[1].replace(/^\/training-material\//, '').replace(/^\//, ''))
+      }
+    }
+    data.whatIsPathway.text = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+  } catch {}
+
+  const uniqueLinks = new Set<string>()
+  for (const list of Object.values(data.tutorialsByTopic)) {
+    for (const lite of list) uniqueLinks.add(lite.link)
+  }
+  const round1 = (n: number) => Math.round(n * 10) / 10
+  const joinedTimes = Object.values(data.contributors)
+    .map((c) => (c.joined && /^\d{4}-\d{2}(-\d{2})?$/.test(c.joined) ? Date.parse(c.joined.slice(0, 7) + '-01') : NaN))
+    .filter((t) => Number.isFinite(t))
+  // Prefer the git-based site age (now - earliest commit/root time from
+  // the same log pass as gitDates) when available; fall back to the
+  // earliest contributor `joined` date, as before.
+  const earliestMs = gitHist.earliest ? Date.parse(gitHist.earliest) : NaN
+  const years =
+    Number.isFinite(earliestMs) && earliestMs < Date.now()
+      ? round1((Date.now() - earliestMs) / (365.25 * 24 * 60 * 60 * 1000))
+      : joinedTimes.length
+        ? round1((Date.now() - Math.min(...joinedTimes)) / (365.25 * 24 * 60 * 60 * 1000))
+        : 0
+  data.totals = {
+    tutorials: uniqueLinks.size,
+    topics: Object.values(data.topics).filter((t) => !t.hidden).length,
+    contributors: Object.values(data.contributors).filter((c) => c.halloffame).length,
+    years,
+  }
+
+  cache = data
+  return data
+}
