@@ -45,8 +45,8 @@ const heading = computed(() => (isFaqPage.value ? 'Frequently Asked Questions' :
     </nav>
     <h1>{{ heading }}</h1>
     <p v-if="fm.description && String(fm.description).trim()" class="gtn-faq-desc"><i>{{ fm.description }}</i></p>
-    <p v-if="people.length">
-      Authors:
+    <p v-if="people.length" class="gtn-byline">
+      <span class="gtn-role-label">Authors:</span>
       <ContributorChip v-for="id in people" :key="id" :id="id" />
     </p>
     <hr />
