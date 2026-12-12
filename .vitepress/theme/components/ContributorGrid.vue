@@ -63,6 +63,18 @@ onMounted(async () => {
 const { frontmatter } = useData()
 const title = computed(() => String((frontmatter.value as any).title || 'Hall of Fame'))
 
+const totals: any = (gtn as any).totals || {}
+const _num = (v: any) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null)
+const tiles = computed(() =>
+  [
+    _num(totals.contributors) ? { label: 'Contributors', value: _num(totals.contributors) } : null,
+    _num(totals.topics) ? { label: 'Topics', value: _num(totals.topics) } : null,
+    _num(totals.tutorials) ? { label: 'Tutorials', value: _num(totals.tutorials) } : null,
+    totals.years ? { label: 'Years', value: Number(totals.years).toFixed(1) } : null,
+  ].filter(Boolean),
+)
+const hasMap = computed(() => (((gtn as any).contributorsGeojson?.features) || []).length > 0)
+
 const people = computed(() =>
   Object.values(gtn.contributors)
     .filter((c: any) => c.halloffame)
@@ -76,38 +88,27 @@ const people = computed(() =>
     <h1>{{ title }}</h1>
     <p class="gtn-contrib-lead">
       A big <em>Thank You!</em> in no particular order to the
-      <strong>{{ people.length }}</strong> awesome contributors to the Galaxy training materials!
+      <template v-if="people.length"><strong>{{ people.length }}</strong> awesome </template>contributors to the Galaxy training materials!
     </p>
-    <div class="gtn-stat-tiles">
-      <div class="gtn-stat-tile gtn-stat-contributors">
-        <div class="gtn-stat-value">{{ gtn.totals.contributors }}</div>
-        <div class="gtn-stat-label">Contributors</div>
-      </div>
-      <div class="gtn-stat-tile gtn-stat-topics">
-        <div class="gtn-stat-value">{{ gtn.totals.topics }}</div>
-        <div class="gtn-stat-label">Topics</div>
-      </div>
-      <div class="gtn-stat-tile gtn-stat-tutorials">
-        <div class="gtn-stat-value">{{ gtn.totals.tutorials }}</div>
-        <div class="gtn-stat-label">Tutorials</div>
-      </div>
-      <div class="gtn-stat-tile gtn-stat-years">
-        <div class="gtn-stat-value">{{ gtn.totals.years ? Number(gtn.totals.years).toFixed(1) : '—' }}</div>
-        <div class="gtn-stat-label">Years</div>
+    <div v-if="tiles.length" class="gtn-stat-tiles">
+      <div v-for="t in tiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${t.label.toLowerCase()}`">
+        <div class="gtn-stat-value">{{ t.value }}</div>
+        <div class="gtn-stat-label">{{ t.label }}</div>
       </div>
     </div>
-    <div ref="mapEl" class="gtn-contrib-map" aria-label="Map of contributors"></div>
-    <div class="gtn-contrib-cards">
-      <a
+    <div v-if="hasMap" ref="mapEl" class="gtn-contrib-map" aria-label="Map of contributors"></div>
+    <div v-if="people.length" class="gtn-contrib-cards">
+      <component
+        :is="p.count ? 'a' : 'div'"
         v-for="p in people"
         :key="p.id"
         class="gtn-contrib-card"
         :href="p.count ? `/training-material/hall-of-fame/${p.id}/` : undefined"
       >
-        <img :src="p.avatarUrl" :alt="p.name" loading="lazy" />
+        <img v-if="p.avatarUrl" :src="p.avatarUrl" :alt="p.name" loading="lazy" />
         <span class="gtn-contrib-name">{{ p.name }}</span>
         <span v-if="p.count" class="gtn-contrib-count">{{ p.count }} tutorial{{ p.count === 1 ? '' : 's' }}</span>
-      </a>
+      </component>
     </div>
   </div>
 </template>

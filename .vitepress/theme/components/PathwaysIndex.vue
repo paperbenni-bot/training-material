@@ -15,15 +15,15 @@ const others = computed(() => gtn.pathways.filter((p: any) => p.type !== 'use'))
 <template>
   <div class="gtn-pathways-index">
     <h1>{{ title }}</h1>
-    <h2 id="for-scientists">For Scientists</h2>
-    <div class="gtn-cards-grid">
+    <h2 v-if="scientists.length" id="for-scientists">For Scientists</h2>
+    <div v-if="scientists.length" class="gtn-cards-grid">
       <PathwayCard v-for="p in scientists" :key="p.name" :pathway="p" />
     </div>
 
-    <h2 id="for-teachers-developers-and-system-administrators">
+    <h2 v-if="others.length" id="for-teachers-developers-and-system-administrators">
       For Teachers, Developers and System Administrators
     </h2>
-    <div class="gtn-cards-grid">
+    <div v-if="others.length" class="gtn-cards-grid">
       <PathwayCard v-for="p in others" :key="p.name" :pathway="p" />
     </div>
   </div>

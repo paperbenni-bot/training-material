@@ -7,13 +7,15 @@ import NewsCard from './NewsCard.vue'
 
 const { frontmatter } = useData()
 const title = computed(() => String((frontmatter.value as any).title || 'News'))
+const items = computed(() => (gtn as any).newsAll || [])
 </script>
 
 <template>
   <div class="gtn-news-index">
     <h1>{{ title }}</h1>
-    <div class="gtn-cards-grid">
-      <NewsCard v-for="n in gtn.newsAll" :key="n.url" :n="n" />
+    <div v-if="items.length" class="gtn-cards-grid">
+      <NewsCard v-for="n in items" :key="n.url" :n="n" />
     </div>
+    <p v-else>No news posts yet.</p>
   </div>
 </template>

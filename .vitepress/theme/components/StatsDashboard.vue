@@ -95,6 +95,7 @@ const byTopic = computed(() =>
   Object.entries(gtn.tutorialsByTopic)
     .filter(([name]) => !name.startsWith('by_tag_'))
     .map(([name, list]: any) => ({ name, title: gtn.topics[name]?.title || name, count: list.length }))
+    .filter((d: any) => d.count > 0)
     .sort((a, b) => b.count - a.count),
 )
 const maxTopic = computed(() => Math.max(1, ...byTopic.value.map((d: any) => d.count)))
@@ -102,20 +103,21 @@ const maxTopic = computed(() => Math.max(1, ...byTopic.value.map((d: any) => d.c
 
 <template>
   <div class="gtn-stats">
-    <div v-if="props.compact" class="gtn-stat-tiles">
+    <div v-if="props.compact && compactTiles.length" class="gtn-stat-tiles">
       <div v-for="t in compactTiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${t.label.toLowerCase()}`">
         <div class="gtn-stat-value">{{ t.value }}</div>
         <div class="gtn-stat-label">{{ t.label }}</div>
       </div>
     </div>
     <template v-else>
-      <div class="gtn-stat-tiles">
+      <div v-if="tiles.length" class="gtn-stat-tiles">
         <div v-for="t in tiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${t.label.toLowerCase()}`">
           <div class="gtn-stat-value">{{ t.value }}</div>
           <div class="gtn-stat-label">{{ t.label }}</div>
         </div>
       </div>
 
+      <template v-if="contributorsSeries.length">
       <h2>Contributors over time</h2>
       <div class="gtn-bars">
         <div v-for="d in contributorsSeries" :key="d.month" class="gtn-bar-row" :title="`${d.month}: ${d.total}`">
@@ -124,7 +126,9 @@ const maxTopic = computed(() => Math.max(1, ...byTopic.value.map((d: any) => d.c
           <span class="gtn-bar-value">{{ d.total }}</span>
         </div>
       </div>
+      </template>
 
+      <template v-if="byTopic.length">
       <h2>Tutorials by topic</h2>
       <div class="gtn-bars">
         <div v-for="t in byTopic" :key="t.name" class="gtn-bar-row" :title="`${t.title}: ${t.count}`">
@@ -133,6 +137,7 @@ const maxTopic = computed(() => Math.max(1, ...byTopic.value.map((d: any) => d.c
           <span class="gtn-bar-value">{{ t.count }}</span>
         </div>
       </div>
+      </template>
     </template>
 
     <p class="gtn-note">

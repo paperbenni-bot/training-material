@@ -20,7 +20,9 @@ function openSearch(query?: string): void {
   if (!query) return
   const deadline = Date.now() + 3000
   const tick = () => {
-    const input = document.querySelector<HTMLInputElement>('.DocSearch-Input')
+    const input = document.querySelector<HTMLInputElement>(
+      '#localsearch-input, .DocSearch-Input, .VPLocalSearchBox input',
+    )
     if (input) {
       const setter = Object.getOwnPropertyDescriptor(
         window.HTMLInputElement.prototype,

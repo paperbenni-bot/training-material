@@ -40,7 +40,7 @@ const past = computed(() =>
     </template>
 
     <h2>Upcoming Events</h2>
-    <p v-if="!upcoming.length && !ongoing.length">
+    <p v-if="!upcoming.length">
       No known upcoming events. Check out
       <a href="https://tess.elixir-europe.org/events?q=galaxy">ELIXIR's TeSS</a> or the
       <a href="https://galaxyproject.org/events/">Hub</a> for other Galaxy events going on!
@@ -55,8 +55,8 @@ const past = computed(() =>
       </a>
     </div>
 
-    <h2>Past Events</h2>
-    <div class="gtn-list">
+    <h2 v-if="past.length">Past Events</h2>
+    <div v-if="past.length" class="gtn-list">
       <a v-for="e in past" :key="e.url" class="gtn-list-item" :href="e.external || '/training-material' + e.url">
         <span class="gtn-list-date">{{ range(e) }}</span>
         <span class="gtn-list-title">{{ e.title }}</span>

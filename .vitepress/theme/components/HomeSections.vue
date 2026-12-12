@@ -26,6 +26,12 @@ const communities = by((t) => t.type === 'use' && t.topic_type === 'communities'
 const devAdmins = by((t) => t.type === 'admin-dev')
 const instructors = by((t) => t.type === 'instructors')
 
+const totals: any = (gtn as any).totals || {}
+const _pos = (v: any) => (typeof v === 'number' && v > 0 ? v : null)
+const hofStats = computed(() =>
+  _pos(totals.tutorials) && _pos(totals.topics) && _pos(totals.contributors) ? totals : null,
+)
+const funderHref = (f: any) => f.url || hallOfFameLink(gtn, f.id)
 const fmtDate = (d: string) =>
   new Date(d + 'T00:00:00').toLocaleDateString('en-GB', {
     weekday: 'short',
@@ -72,8 +78,8 @@ const fmtRange = (e: any) =>
         We are exploring other ways to organise the tutorials going forward!
       </p>
 
-      <h3>Start Here</h3>
-      <div class="gtn-topic-cards">
+      <h3 v-if="startHere.length">Start Here</h3>
+      <div v-if="startHere.length" class="gtn-topic-cards">
         <a
           v-for="t in startHere"
           :key="t.name"
@@ -81,7 +87,7 @@ const fmtRange = (e: any) =>
           :href="`/training-material/topics/${t.name}/`"
         >
           <strong>{{ t.title }}</strong>
-          <span class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
+          <span v-if="count(t.name)" class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
           <span v-if="t.summary" class="gtn-topic-card-summary">{{ plainText(t.summary) }}</span>
         </a>
       </div>
@@ -98,8 +104,8 @@ const fmtRange = (e: any) =>
         </div>
       </div>
 
-      <h3>Scientific Fields</h3>
-      <div class="gtn-topic-cards">
+      <h3 v-if="scientific.length">Scientific Fields</h3>
+      <div v-if="scientific.length" class="gtn-topic-cards">
         <a
           v-for="t in scientific"
           :key="t.name"
@@ -107,13 +113,13 @@ const fmtRange = (e: any) =>
           :href="`/training-material/topics/${t.name}/`"
         >
           <strong>{{ t.title }}</strong>
-          <span class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
+          <span v-if="count(t.name)" class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
           <span v-if="t.summary" class="gtn-topic-card-summary">{{ plainText(t.summary) }}</span>
         </a>
       </div>
 
-      <h3>Methodologies</h3>
-      <div class="gtn-topic-cards">
+      <h3 v-if="methodologies.length">Methodologies</h3>
+      <div v-if="methodologies.length" class="gtn-topic-cards">
         <a
           v-for="t in methodologies"
           :key="t.name"
@@ -121,13 +127,13 @@ const fmtRange = (e: any) =>
           :href="`/training-material/topics/${t.name}/`"
         >
           <strong>{{ t.title }}</strong>
-          <span class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
+          <span v-if="count(t.name)" class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
           <span v-if="t.summary" class="gtn-topic-card-summary">{{ plainText(t.summary) }}</span>
         </a>
       </div>
 
-      <h3>Communities</h3>
-      <div class="gtn-topic-cards">
+      <h3 v-if="communities.length">Communities</h3>
+      <div v-if="communities.length" class="gtn-topic-cards">
         <a
           v-for="t in communities"
           :key="t.name"
@@ -135,7 +141,7 @@ const fmtRange = (e: any) =>
           :href="`/training-material/topics/${t.name}/`"
         >
           <strong>{{ t.title }}</strong>
-          <span class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
+          <span v-if="count(t.name)" class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
           <span v-if="t.summary" class="gtn-topic-card-summary">{{ plainText(t.summary) }}</span>
         </a>
       </div>
@@ -143,8 +149,8 @@ const fmtRange = (e: any) =>
 
     <!-- Developers and Admins -->
     <section class="gtn-home-section">
-      <h2>Galaxy for Developers and Admins</h2>
-      <div class="gtn-topic-cards">
+      <h2 v-if="devAdmins.length">Galaxy for Developers and Admins</h2>
+      <div v-if="devAdmins.length" class="gtn-topic-cards">
         <a
           v-for="t in devAdmins"
           :key="t.name"
@@ -152,7 +158,7 @@ const fmtRange = (e: any) =>
           :href="`/training-material/topics/${t.name}/`"
         >
           <strong>{{ t.title }}</strong>
-          <span class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
+          <span v-if="count(t.name)" class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
           <span v-if="t.summary" class="gtn-topic-card-summary">{{ plainText(t.summary) }}</span>
         </a>
       </div>
@@ -171,8 +177,8 @@ const fmtRange = (e: any) =>
         <a href="/training-material/faqs/">Frequently Asked Questions</a>.
       </p>
 
-      <h2>Galaxy for Contributors and Instructors</h2>
-      <div class="gtn-topic-cards">
+      <h2 v-if="instructors.length">Galaxy for Contributors and Instructors</h2>
+      <div v-if="instructors.length" class="gtn-topic-cards">
         <a
           v-for="t in instructors"
           :key="t.name"
@@ -180,7 +186,7 @@ const fmtRange = (e: any) =>
           :href="`/training-material/topics/${t.name}/`"
         >
           <strong>{{ t.title }}</strong>
-          <span class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
+          <span v-if="count(t.name)" class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
           <span v-if="t.summary" class="gtn-topic-card-summary">{{ plainText(t.summary) }}</span>
         </a>
       </div>
@@ -189,9 +195,9 @@ const fmtRange = (e: any) =>
     <!-- Hall of Fame -->
     <section class="gtn-home-section">
       <h2>Contributor Hall of Fame</h2>
-      <p>
-        {{ gtn.totals.tutorials }} tutorials across {{ gtn.totals.topics }} topics, written by
-        {{ gtn.totals.contributors }} contributors.
+      <p v-if="hofStats">
+        {{ hofStats.tutorials }} tutorials across {{ hofStats.topics }} topics, written by
+        {{ hofStats.contributors }} contributors.
       </p>
       <p>This project would not be possible without the many amazing community contributors!</p>
       <p>
@@ -232,7 +238,7 @@ const fmtRange = (e: any) =>
       <div>
         <h2><a href="/training-material/news.html">The latest GTN news</a></h2>
         <p>Read about new tutorials, features, events and more!</p>
-        <div class="gtn-home-news-list">
+        <div v-if="(gtn.news || []).length" class="gtn-home-news-list">
           <a
             v-for="n in gtn.news.slice(0, 5)"
             :key="n.url"
@@ -264,13 +270,13 @@ const fmtRange = (e: any) =>
         <a href="/training-material/hall-of-fame.html">contributors</a> to our Galaxy training
         materials, the Galaxy community for their constant support, and our funding sources:
       </p>
-      <div class="gtn-funders">
+      <div v-if="(gtn.funders || []).length" class="gtn-funders">
         <figure v-for="f in gtn.funders" :key="f.id" class="gtn-funder">
-          <a :href="f.url || hallOfFameLink(gtn, f.id)">
-            <img :src="f.avatar" :alt="f.name" loading="lazy" />
-          </a>
+          <component :is="funderHref(f) ? 'a' : 'div'" :href="funderHref(f)">
+            <img v-if="f.avatar" :src="f.avatar" :alt="f.name" loading="lazy" @error="(e: any) => e.currentTarget.remove()" />
+          </component>
           <figcaption>
-            <a :href="f.url || hallOfFameLink(gtn, f.id)">{{ f.name }}</a>
+            <component :is="funderHref(f) ? 'a' : 'span'" :href="funderHref(f)">{{ f.name }}</component>
           </figcaption>
         </figure>
       </div>

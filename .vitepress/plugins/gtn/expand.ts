@@ -142,19 +142,19 @@ function renderForIterations(
       body = body.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_mm, e2) => resolveVar(String(e2), ctx))
       // forloop.last/first conditionals (evalCond cannot see dotted vars)
       body = body.replace(
-        /\{%\s*(if|unless)\s+forloop\.(last|first)\s*%\}([\s\S]*?)\{%\s*end\1\s*%\}/g,
+        /\{%-?\s*(if|unless)\s+forloop\.(last|first)\s*-?%\}([\s\S]*?)\{%-?\s*end\1\s*-?%\}/g,
         (_mm, kind, which, innerBody) => {
           const yes = which === 'last' ? i === coll.length - 1 : i === 0
           const chosen = kind === 'unless' ? !yes : yes
-          const elseSplit = String(innerBody).split(/\{%\s*else\s*%\}/)
+          const elseSplit = String(innerBody).split(/\{%-?\s*else\s*-?%\}/)
           return chosen ? elseSplit[0] : elseSplit[1] || ''
         },
       )
       // simple conditionals inside the loop body
       body = body.replace(
-        /\{%\s*(if|unless)\s+([^%]*?)%\}([\s\S]*?)\{%\s*end\1\s*%\}/g,
+        /\{%-?\s*(if|unless)\s+([^%]*?)-?%\}([\s\S]*?)\{%-?\s*end\1\s*-?%\}/g,
         (_mm, kind, cond, innerBody) => {
-          const elseSplit = innerBody.split(/\{%\s*else\s*%\}/)
+          const elseSplit = innerBody.split(/\{%-?\s*else\s*-?%\}/)
           let keep = evalCond(cond, ctx)
           if (kind === 'unless') keep = keep === null ? null : !keep
           if (keep === null) return elseSplit.join('')
@@ -244,9 +244,9 @@ export function expandLiquid(
   text = text.replace(/\{%\s*capture\s+(\w+)\s*%\}([\s\S]*?)\{%\s*endcapture\s*%\}/g, (_m, name, inner) => {
     let v = String(inner)
     for (let i = 0; i < 4; i++) {
-      const m = v.match(/\{%\s*(if|unless)\s+([^%]*?)%\}([\s\S]*?)\{%\s*end\1\s*%\}/)
+      const m = v.match(/\{%-?\s*(if|unless)\s+([^%]*?)-?%\}([\s\S]*?)\{%-?\s*end\1\s*-?%\}/)
       if (!m) break
-      const elseSplit = m[3].split(/\{%\s*else\s*%\}/)
+      const elseSplit = m[3].split(/\{%-?\s*else\s*-?%\}/)
       let keep = evalCond(m[2], ctx)
       if (m[1] === 'unless') keep = keep === null ? null : !keep
       const chosen = keep === null ? elseSplit.join('') : keep ? elseSplit[0] : elseSplit[1] || ''
@@ -259,10 +259,10 @@ export function expandLiquid(
 
   // {% if %}...{% endif %} (non-nested simple pass, repeated)
   for (let i = 0; i < 8; i++) {
-    const m = text.match(/\{%\s*(if|unless)\s+([^%]*?)%\}([\s\S]*?)\{%\s*end\1\s*%\}/)
+    const m = text.match(/\{%-?\s*(if|unless)\s+([^%]*?)-?%\}([\s\S]*?)\{%-?\s*end\1\s*-?%\}/)
     if (!m) break
     const [, kind, cond, innerRaw] = m
-    const inner = innerRaw.replace(/\{%\s*else\s*%\}([\s\S]*)/, (_mm: string, elsePart: string) => {
+    const inner = innerRaw.replace(/\{%-?\s*else\s*-?%\}([\s\S]*)/, (_mm: string, elsePart: string) => {
       return `\u0003ELSE\u0003${elsePart}` // marker handled below
     })
     const elseIdx = inner.indexOf('\u0003ELSE\u0003')
@@ -312,15 +312,23 @@ export function expandLiquid(
   text = text.replace(ICON_TAG_RE, (_m, nameRaw, ariaFlag) => renderIconTag(String(nameRaw), ariaFlag, ctx, data))
 
   // {% tool [Name](id/version) %} / {% tool Name %}
-  text = text.replace(/\{%\s*tool\s+([^%]+?)%\}/g, (_m, inner) => {
-    const t = String(inner).trim().match(/\[(.*)\]\((.*)\)/)
-    if (!t) return `<span class="tool"><strong>${String(inner).trim()}</strong></span>`
-    const [, title, idRaw] = t
+  const renderToolSpan = (title: string, idRaw: string) => {
     const id = idRaw.replace(/[{}]/g, '')
     const version = id.includes('/') ? id.split('/').pop() : ''
     const ver = version ? ` (<i class="fas fa-cubes" aria-hidden="true"></i> Galaxy version ${version})` : ''
     return `<span class="tool" data-tool="${id}" title="${title} tool"><i class="fas fa-wrench" aria-hidden="true"></i> <strong>${title}</strong>${ver}</span>`
+  }
+  text = text.replace(/\{%\s*tool\s+([^%]+?)%\}/g, (_m, inner) => {
+    const t = String(inner).trim().match(/\[(.*)\]\((.*)\)/)
+    if (!t) return `<span class="tool"><strong>${String(inner).trim()}</strong></span>`
+    return renderToolSpan(t[1], t[2])
   })
+  // Lenient fallback: authored `{% tool [Name](id)` missing the
+  // closing `%}` (htmd-analysis) — Jekyll's tool tag still expands
+  // these; without this the literal tag text leaks into the page.
+  text = text.replace(/\{%\s*tool\s+\[([^\]]*)\]\(([^)]*)\)(?!\s*%\})/g, (_m, title, idRaw) =>
+    renderToolSpan(String(title), String(idRaw)),
+  )
 
   // {% workflow [Title](url) %}
   text = text.replace(/\{%\s*workflow\s+([^%]+?)%\}/g, (_m, inner) => {
@@ -365,8 +373,8 @@ export function expandLiquid(
   )
 
   // Remaining one-off tags: drop, keep surrounding text.
-  text = text.replace(/\{%\s*(file_exists|color_picker|dump_search_view|icon_var)[^%]*?%\}/g, '')
-  text = text.replace(/\{%\s*[a-z_]+[^%]*?%\}/gi, '')
+  text = text.replace(/\{%-?\s*(file_exists|color_picker|dump_search_view|icon_var)[^%]*?-?%\}/g, '')
+  text = text.replace(/\{%-?\s*[a-z_]+[^%]*?-?%\}/gi, '')
 
   // {{ var }} substitutions.
   text = text.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, expr) => resolveVar(String(expr), ctx))
@@ -567,10 +575,25 @@ export function renderSnippet(
   let inner = body
   for (const [k, v] of Object.entries(params)) {
     inner = inner.replace(new RegExp(`\\{\\{\\s*include\\.${k}\\s*\\}\\}`, 'g'), v)
-    inner = inner.replace(new RegExp(`\\{%\\s*if\\s+include\\.${k}\\s*%\\}`, 'g'), v ? '{% if page.title %}' : '{% if page.__never__ %}')
+    inner = inner.replace(new RegExp(`\\{%-?\\s*if\\s+include\\.${k}\\s*-?%\\}`, 'g'), v ? '{% if page.title %}' : '{% if page.__never__ %}')
   }
+  // Bodies also test include.<name> for params the caller did not
+  // pass; Jekyll treats those as falsy. Mark unpassed if/unless
+  // conditions likewise, or the if-pass keeps both branches and
+  // leaks empty markdown (e.g. `**{{ include.x }}**` -> `****`,
+  // both arms of `**Continue**{% else %}**Import**`).
+  inner = inner.replace(/\{%-?\s*(if|unless)\s+include\.([\w-]+)\s*-?%\}/g, (_m, kind, name) => {
+    if (String(name) in params) return _m
+    return kind === 'if' ? '{% if page.__never__ %}' : '{% if page.title %}'
+  })
 
-  const subCtx: Ctx = { ...ctx, includeParams: { ...ctx.includeParams, ...params } }
+  // `page.__never__` markers above must evaluate false, not unknown
+  // (evalCond yields null for undefined, which keeps both branches).
+  const subCtx: Ctx = {
+    ...ctx,
+    fm: { ...ctx.fm, __never__: false },
+    includeParams: { ...ctx.includeParams, ...params },
+  }
   const rendered = expandLiquid(inner, subCtx, data, root, depth + 1, absRefs)
 
   const boxType = params.box_type || (sfm.box_type as string | undefined)

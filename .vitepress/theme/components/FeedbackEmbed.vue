@@ -14,6 +14,7 @@ const props = defineProps<{
 }>()
 
 const loaded = ref(false)
+const displayLabel = computed(() => (props.label && props.label.trim() ? props.label : 'Leave feedback'))
 const embedUrl = computed(() =>
   props.entryId
     ? `https://docs.google.com/forms/d/e/${FORM_ID}/viewform?embedded=true&entry.1235803833=${encodeURIComponent(props.entryId)}`
@@ -34,14 +35,14 @@ const plainUrl = computed(() =>
     <p v-if="!entryId">
       <a class="gtn-btn" :href="plainUrl" target="_blank" rel="noopener">
         <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
-        {{ label || 'Leave feedback' }}
+        {{ displayLabel }}
       </a>
     </p>
     <template v-else>
       <p v-if="!loaded">
         <button type="button" class="gtn-btn" @click="loaded = true">
           <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
-          {{ label || 'Leave feedback' }}
+          {{ displayLabel }}
         </button>
       </p>
       <template v-else>

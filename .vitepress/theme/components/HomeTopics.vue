@@ -13,7 +13,7 @@ const count = (name: string) => (gtn.tutorialsByTopic[name] || []).length
 </script>
 
 <template>
-  <div class="gtn-home-topics">
+  <div v-if="topics.length" class="gtn-home-topics">
     <h2>Browse topics</h2>
     <div class="gtn-topic-cards">
       <a
@@ -23,7 +23,7 @@ const count = (name: string) => (gtn.tutorialsByTopic[name] || []).length
         :href="`/training-material/topics/${t.name}/`"
       >
         <strong>{{ t.title }}</strong>
-        <span class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
+        <span v-if="count(t.name)" class="gtn-topic-card-count">{{ count(t.name) }} tutorials</span>
         <span v-if="t.summary" class="gtn-topic-card-summary">{{ plainText(t.summary) }}</span>
       </a>
     </div>

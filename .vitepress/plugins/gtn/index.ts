@@ -1972,6 +1972,12 @@ ${extraScripts}</body>
           recordings: '🎥',
         }
         const todayStr = new Date().toISOString().slice(0, 10)
+        const stripLiquid = (s: string): string =>
+          s
+            .replace(/\{%-?[\s\S]*?-?%\}/g, '')
+            .replace(/\{\{[\s\S]*?\}\}/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
         const summaryOf = (fm: Record<string, any>, body: string): string => {
           if (fm.description) return stripTags(fm.description)
           const first = String(body || '').split('\n').find((l) => l.trim()) || ''
@@ -2197,6 +2203,10 @@ ${extraScripts}</body>
           }
           items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
           items.reverse()
+          for (const it of items) {
+            it.summary = stripLiquid(it.summary || '')
+            it.title = stripLiquid(it.title || '')
+          }
           if (!items.length) continue
           const selfUrl = `${siteUrl}/topics/${topic}/feed.xml`
           const entryXml = (it: any) => {
