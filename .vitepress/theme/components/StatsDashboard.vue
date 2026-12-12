@@ -50,6 +50,10 @@ const editorsCount = computed(() => {
 })
 
 const tile = (label: string, value: any) => (value == null ? null : { label, value })
+// Multi-word labels must slugify ("Learning Paths" -> "learning-paths");
+// the raw lowercased label split into stray classes, so tiles whose
+// label contains a space never matched a .gtn-stat-* rule.
+const slug = (s: string) => s.toLowerCase().replace(/\s+/g, '-')
 
 const compactTiles = computed(() =>
   [
@@ -104,14 +108,14 @@ const maxTopic = computed(() => Math.max(1, ...byTopic.value.map((d: any) => d.c
 <template>
   <div class="gtn-stats">
     <div v-if="props.compact && compactTiles.length" class="gtn-stat-tiles">
-      <div v-for="t in compactTiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${t.label.toLowerCase()}`">
+      <div v-for="t in compactTiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${slug(t.label)}`">
         <div class="gtn-stat-value">{{ t.value }}</div>
         <div class="gtn-stat-label">{{ t.label }}</div>
       </div>
     </div>
     <template v-else>
       <div v-if="tiles.length" class="gtn-stat-tiles">
-        <div v-for="t in tiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${t.label.toLowerCase()}`">
+        <div v-for="t in tiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${slug(t.label)}`">
           <div class="gtn-stat-value">{{ t.value }}</div>
           <div class="gtn-stat-label">{{ t.label }}</div>
         </div>

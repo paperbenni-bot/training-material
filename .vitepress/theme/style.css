@@ -183,10 +183,13 @@ button.gtn-box-title { cursor: pointer; }
 .gtn-tut-time, .gtn-tut-level { color: var(--vp-c-text-2); font-size: 0.85em; margin-left: 0.4em; }
 
 /* --- homepage topic cards --- */
-.gtn-home-topics { max-width: 1152px; margin: 0 auto; padding: 0 1.5rem 3rem; }
+/* No horizontal padding: the VP container / doc column already pads
+   (24px mobile, 48px tablet, 64px desktop); ours doubled it and pushed
+   cards 24px in from the headings above them at every width. */
+.gtn-home-topics { max-width: 1152px; margin: 0 auto; padding-bottom: 3rem; }
 .gtn-topic-cards {
   display: grid; gap: 1rem;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
 }
 .gtn-topic-card {
   display: flex; flex-direction: column; gap: 0.3rem;
@@ -202,7 +205,7 @@ button.gtn-box-title { cursor: pointer; }
 }
 
 /* --- homepage sections --- */
-.gtn-home { max-width: 1152px; margin: 0 auto; padding: 0 1.5rem 3rem; }
+.gtn-home { max-width: 1152px; margin: 0 auto; padding-bottom: 3rem; }
 .gtn-home-section { margin-top: 2.5rem; }
 .gtn-home-section > h2 {
   border-top: 1px solid var(--vp-c-divider);
@@ -235,7 +238,7 @@ button.gtn-box-title { cursor: pointer; }
   transition: border-color 0.15s;
 }
 .gtn-quick-card:hover { border-color: var(--vp-c-brand-1); }
-.gtn-quick-card img { height: 5rem; width: auto; }
+.gtn-quick-card img { height: 5rem; width: auto; max-width: 100%; }
 
 .gtn-cta {
   margin: 1.5rem 0;
@@ -294,12 +297,19 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
   margin-top: 1rem;
 }
-.gtn-funder { text-align: center; margin: 0; }
+.gtn-funder { text-align: center; margin: 0; min-width: 0; }
 .gtn-funder img {
   width: 72px; height: 72px; object-fit: contain;
   border-radius: 12px; background: var(--vp-c-bg-soft); padding: 6px;
+  /* img is display:block (VP base), so text-align:center on the figure
+     never centered it — logos hugged the cell's left edge while their
+     captions centered. */
+  margin-inline: auto;
 }
-.gtn-funder figcaption { font-size: 0.8em; margin-top: 0.3rem; }
+/* Long single-word funder names (e.g. "Forschungsdateninfrastruktur")
+   overflowed their grid cell and clipped at the viewport edge once
+   logos centered; let captions break anywhere. */
+.gtn-funder figcaption { font-size: 0.8em; margin-top: 0.3rem; overflow-wrap: anywhere; }
 
 /* --- authors, supporting materials, footer --- */
 .gtn-author-chip {
@@ -309,6 +319,10 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 .gtn-author-chip img {
   width: 36px; height: 36px; border-radius: 50%; object-fit: cover;
   border: 1px solid var(--vp-c-divider);
+  /* VP doc CSS gives every img margin:16px 0, which inflated each
+     chip to 68px (36px avatar + 32px margins) — bylines stacked at
+     74px pitch and news author rows floated far apart. */
+  margin: 0;
 }
 .gtn-author-chip img.gtn-orcid { width: 16px; height: 16px; border: none; border-radius: 0; }
 .gtn-byline-secondary { font-size: 0.92em; }
@@ -334,6 +348,8 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 .gtn-funder-badge img { width: 44px; height: 44px; object-fit: contain; }
 .gtn-funder-statement { display: block; color: var(--vp-c-text-2); font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
 .gtn-bibtex pre { overflow-x: auto; }
+/* Citation toggle was a 24px single-line row on touch screens. */
+.gtn-bibtex summary { min-height: 2.5rem; padding-block: 0.5rem; }
 .gtn-note { color: var(--vp-c-text-2); font-size: 0.9em; }
 
 .gtn-contrib-cards {
@@ -359,6 +375,9 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 @media (max-width: 640px) { .gtn-stat-tiles { grid-template-columns: repeat(2, 1fr); } }
 .gtn-stat-tile {
   border-radius: 12px; padding: 1rem 0.5rem; text-align: center;
+  /* Default fill so tiles without a dedicated hue (label has no
+     .gtn-stat-<slug> rule below) don't render transparent. */
+  background: var(--vp-c-bg-soft); color: var(--vp-c-text-1);
 }
 .gtn-stat-value { font-size: 1.6rem; font-weight: 700; line-height: 1.2; }
 .gtn-stat-label { font-size: 0.95rem; margin-top: 0.2rem; }
@@ -366,6 +385,13 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 .gtn-stat-topics { background: var(--vp-c-success-soft); color: var(--vp-c-success-1); }
 .gtn-stat-tutorials { background: var(--vp-c-orange-soft); color: var(--vp-c-orange-1); }
 .gtn-stat-years { background: var(--vp-c-indigo-soft); color: var(--vp-c-indigo-1); }
+/* Remaining StatsDashboard labels (slugified in the component). */
+.gtn-stat-learning-paths { background: var(--vp-c-purple-soft); color: var(--vp-c-purple-1); }
+.gtn-stat-workflows { background: var(--vp-c-yellow-soft); color: var(--vp-c-yellow-1); }
+.gtn-stat-video-tutorials { background: var(--vp-c-indigo-soft); color: var(--vp-c-indigo-1); }
+.gtn-stat-news-posts { background: var(--vp-c-success-soft); color: var(--vp-c-success-1); }
+.gtn-stat-editorial-board-members { background: var(--vp-c-brand-soft); color: var(--vp-c-brand-1); }
+.gtn-stat-events { background: var(--vp-c-orange-soft); color: var(--vp-c-orange-1); }
 .gtn-contrib-map {
   width: 100%;
   height: 400px;
@@ -393,7 +419,7 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 }
 .gtn-cards-grid {
   display: grid; gap: 1.25rem;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   margin: 1rem 0 2rem;
 }
 .gtn-cards-grid-1 { grid-template-columns: 1fr; }
@@ -560,6 +586,17 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
   font-size: 1rem; line-height: 1.3;
   overflow-wrap: break-word; hyphens: auto;
 }
+/* Mobile: about.md's authored #hero padding (3rem per side) squeezes
+   the 2.5rem headline into a ~214px column at 390px (one word per
+   line, 840px tall); shrink type/padding on narrow screens. The
+   pillar row also stacks 1-up (each illustration full-width, row
+   1690px tall) — 2-up still leaves wider columns than desktop's. */
+@media (max-width: 767px) {
+  .vp-doc #hero { padding-inline: 1rem; }
+  .vp-doc #hero #hero-headline { font-size: 1.8rem; line-height: 1.3; }
+  .vp-doc #hero #hero-subtitle { font-size: 1.15rem; }
+  .vp-doc #button-row > .col-md-2 { flex-basis: 50%; max-width: 50%; }
+}
 .vp-doc .row > .col-1 { flex-basis: 8.333333%; max-width: 8.333333%; }
 .vp-doc .row > .col-2 { flex-basis: 16.666667%; max-width: 16.666667%; }
 .vp-doc .row > .col-3 { flex-basis: 25%; max-width: 25%; }
@@ -692,10 +729,55 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
   max-height: calc(100vh - var(--vp-nav-height));
   overflow-y: auto;
 }
+/* Long outline headings (e.g. pathways' "For Teachers, Developers and
+   System Administrators", 351px <bdi> at 1280px) were clipped by the
+   viewport edge with no ellipsis; truncate inside the rail instead. */
+.VPDocAside .outline-link bdi {
+  display: block; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
 /* News covers: don't crop logos. */
 .gtn-news-index .gtn-card-cover img { object-fit: contain; }
 /* Floated authored images: breathing room from wrapped text. */
 .vp-doc img[style*="float: right"], .vp-doc img[style*="float:right"] {
   margin-inline-start: 1rem;
   margin-bottom: 0.5rem;
+}
+
+/* --- mobile layout fixes (visual audit) --- */
+/* Card grids whose minmax() floor is close to a phone-width column
+   collapsed to 1-up at 360px while fitting 2-up at 390px (funders
+   264px/1-col/21894px tall; contributor cards 312px/1-col doubling
+   the Hall of Fame to 107133px). Lower the floor on phones only;
+   desktop column counts (640px breakpoint above for stat tiles is
+   the precedent) are unchanged. Quickstart illustrations shrink to
+   match the narrower cards. */
+@media (max-width: 640px) {
+  .gtn-quickstart { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .gtn-quick-card img { height: 4rem; }
+  .gtn-funders { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
+  .gtn-contrib-cards { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  /* Article-body tables (parallel audit measurements): authored <p>
+     margins + 11.2px cell padding made cells up to 103px tall at
+     390px. Compact type/cell padding on phones; .gtn-tut-table gets
+     its own slightly roomier padding (later rule, equal specificity). */
+  .vp-doc table { font-size: 0.85em; }
+  .vp-doc td, .vp-doc th { padding: 4px 8px; }
+  .vp-doc td p { margin: 0; }
+  .gtn-tut-table td, .gtn-tut-table th { padding: 0.35rem 0.5rem; }
+}
+/* Footer links were ~29px rows on touch screens; give them ~40px. */
+@media (max-width: 767px) {
+  .gtn-footer-grid li { margin: 0.55rem 0; }
+  /* Sidebar drawer links are 32px tall in VP's base styles. */
+  .VPSidebar .VPLink.link { padding-block: 0.6rem; }
+  /* Code fences: 14px base -> 13px on phones (long lines scroll less
+     far; language fences and plain in-box <pre> both measured 14px,
+     so cover all pre, not just div[class*=language-] ones). */
+  .vp-doc pre { font-size: 13px; }
+}
+/* Pathway "what is" graphic: fixed 110px image squeezed the text
+   column to 179px at 390px / 149px at 360px; shrink it on small phones. */
+@media (max-width: 479px) {
+  .gtn-whatis img { width: 72px; }
 }

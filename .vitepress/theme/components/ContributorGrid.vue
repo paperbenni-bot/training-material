@@ -74,6 +74,9 @@ const tiles = computed(() =>
   ].filter(Boolean),
 )
 const hasMap = computed(() => (((gtn as any).contributorsGeojson?.features) || []).length > 0)
+// Same slugification as StatsDashboard (labels are single-word here,
+// but keep the class derivation correct for any future label).
+const slug = (s: string) => s.toLowerCase().replace(/\s+/g, '-')
 
 const people = computed(() =>
   Object.values(gtn.contributors)
@@ -91,7 +94,7 @@ const people = computed(() =>
       <template v-if="people.length"><strong>{{ people.length }}</strong> awesome </template>contributors to the Galaxy training materials!
     </p>
     <div v-if="tiles.length" class="gtn-stat-tiles">
-      <div v-for="t in tiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${t.label.toLowerCase()}`">
+      <div v-for="t in tiles" :key="t.label" class="gtn-stat-tile" :class="`gtn-stat-${slug(t.label)}`">
         <div class="gtn-stat-value">{{ t.value }}</div>
         <div class="gtn-stat-label">{{ t.label }}</div>
       </div>
