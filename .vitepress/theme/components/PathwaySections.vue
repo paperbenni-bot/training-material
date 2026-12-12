@@ -152,6 +152,8 @@ const funders = computed(() => {
                   v-if="t.recordings"
                   class="gtn-icon-btn"
                   :href="t.recordingsLink || (t.href ? t.href.replace(/\/tutorial\.html$/, '/recordings/') : undefined)"
+                  target="_blank"
+                  rel="noopener"
                   title="Recordings"
                   aria-label="Recordings"
                 >

@@ -1391,7 +1391,105 @@ export function copyAbsoluteAssetsPlugin(
         const src = path.join(root, clean)
         try {
           if (fs.existsSync(src) && fs.statSync(src).isFile()) {
-            emitCopy(clean, src)
+            if (clean === 'videos/watch.html') {
+              // Static copy of a Jekyll-templated page: strip frontmatter
+              // and embed the data its inline script expects (mirrors
+              // get_videos_for_videos_page + site.data.contributors).
+              if (!Object.prototype.hasOwnProperty.call(bundle, clean)) {
+                const vdata: any = scanSite(root)
+                const libraryData: Record<string, any> = {}
+                const idList = (v: any): string[] =>
+                  (Array.isArray(v) ? v : [])
+                    .map((x: any) => String(typeof x === 'object' && x !== null ? x?.userid ?? x?.id ?? '' : x))
+                    .filter(Boolean)
+                const readPageFm = (rel: string): Record<string, any> => {
+                  try {
+                    return parseFrontmatter(
+                      dedupeFrontmatter(fs.readFileSync(path.join(root, rel), 'utf8')),
+                    ).fm
+                  } catch {
+                    return {}
+                  }
+                }
+                const titleOf = (f: any): string =>
+                  f?.title ? String(f.title).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : ''
+                for (const [topic, lites] of Object.entries<any>(vdata.tutorialsByTopic || {})) {
+                  for (const lite of lites || []) {
+                    const tutFm = lite.handsOn
+                      ? readPageFm(`topics/${topic}/tutorials/${lite.slug}/tutorial.md`)
+                      : {}
+                    const sliFm = lite.slides
+                      ? readPageFm(`topics/${topic}/tutorials/${lite.slug}/slides.html`)
+                      : {}
+                    const isVideo = sliFm.video === true || sliFm.video === 'true'
+                    const recs = Array.isArray(tutFm.recordings) ? tutFm.recordings : []
+                    const srecs = [
+                      ...(Array.isArray(tutFm.slide_recordings) ? tutFm.slide_recordings : []),
+                      ...(Array.isArray(sliFm.slide_recordings) ? sliFm.slide_recordings : []),
+                    ]
+                    if (!isVideo && !recs.length && !srecs.length) continue
+                    const entry = (libraryData[topic] ??= {
+                      topic_id: topic,
+                      topic_name: vdata.topics?.[topic]?.title || topic,
+                      automated_videos: [] as any[],
+                      manual_videos: [] as any[],
+                    })
+                    if (isVideo) {
+                      const vid = `${topic}/tutorials/${lite.slug}/slides`
+                      entry.automated_videos.push({
+                        title: titleOf(sliFm) || lite.title,
+                        vid,
+                        type: 'internal',
+                        speakers: ['awspolly'],
+                        captioners: idList(
+                          sliFm.contributions?.authorship ||
+                            tutFm.contributions?.authorship ||
+                            tutFm.contributors,
+                        ),
+                        cover: `https://training.galaxyproject.org/videos/topics/${vid}.mp4.png`,
+                      })
+                    }
+                    const pushManual = (arr: any[]) => {
+                      if (!arr.length) return
+                      const rec = [...arr]
+                        .sort((a, b) => String(a?.date || '').localeCompare(String(b?.date || '')))
+                        .at(-1)
+                      if (!rec?.youtube_id) return
+                      entry.manual_videos.push({
+                        title: titleOf(sliFm) || titleOf(tutFm) || lite.title,
+                        vid: String(rec.youtube_id),
+                        type: 'youtube',
+                        speakers: idList(rec.speakers),
+                        captioners: idList(rec.captioners),
+                        cover: `https://img.youtube.com/vi/${rec.youtube_id}/sddefault.jpg`,
+                      })
+                    }
+                    pushManual(srecs)
+                    pushManual(recs)
+                  }
+                }
+                for (const k of Object.keys(libraryData)) {
+                  if (!libraryData[k].automated_videos.length) delete libraryData[k].automated_videos
+                  if (!libraryData[k].manual_videos.length) delete libraryData[k].manual_videos
+                }
+                const jsJson = (v: any) => JSON.stringify(v).replace(/</g, '\\u003c')
+                let html = parseFrontmatter(fs.readFileSync(src, 'utf8')).body
+                html = html
+                  .replace(
+                    /\{\{\s*site\s*\|\s*get_videos_for_videos_page\s*\|\s*jsonify\s*\}\}/g,
+                    jsJson(libraryData),
+                  )
+                  .replace(
+                    /\{\{\s*site\.data\.contributors\s*\|\s*jsonify\s*\}\}/g,
+                    jsJson(vdata.contributors || {}),
+                  )
+                  .replace(/\{%-?\s*link\s+videos\/index\.md\s*-?%\}/g, '/training-material/videos/index.html')
+                  .replace(/\{\{\s*site\.baseurl\s*\}\}/g, '/training-material')
+                this.emitFile({ type: 'asset', fileName: clean, source: html })
+              }
+            } else {
+              emitCopy(clean, src)
+            }
           } else if (strict && !fs.existsSync(src)) {
             // Only real asset files count: absRefs also collects page
             // links (.html) and code-example fragments, which are not
@@ -1471,6 +1569,46 @@ ${items}
       if (opts.geojson) {
         this.emitFile({ type: 'asset', fileName: 'api/contributors.geojson', source: opts.geojson })
       }
+      // api/videos.json for /videos/watch.html (mirrors _plugins/api.rb
+      // + TopicFilter.list_videos: slides materials with video: true).
+      try {
+        const vdata: any = scanSite(root)
+        const videos: { id: string; topic: string; title: string }[] = []
+        const seenV = new Set<string>()
+        for (const [topic, lites] of Object.entries<any>(vdata.tutorialsByTopic || {})) {
+          for (const lite of lites || []) {
+            if (!lite.slides) continue
+            const id = `${topic}/tutorials/${lite.slug}/slides`
+            if (seenV.has(id)) continue
+            let sfm: Record<string, any> = {}
+            try {
+              sfm = parseFrontmatter(
+                dedupeFrontmatter(
+                  fs.readFileSync(
+                    path.join(root, 'topics', topic, 'tutorials', lite.slug, 'slides.html'),
+                    'utf8',
+                  ),
+                ),
+              ).fm
+            } catch {}
+            if (!(sfm.video === true || sfm.video === 'true')) continue
+            seenV.add(id)
+            const stitle = sfm.title
+              ? String(sfm.title).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+              : ''
+            videos.push({
+              id,
+              topic: vdata.topics?.[topic]?.title || topic,
+              title: stitle || lite.title,
+            })
+          }
+        }
+        this.emitFile({
+          type: 'asset',
+          fileName: 'api/videos.json',
+          source: JSON.stringify(videos, null, 2) + '\n',
+        })
+      } catch {}
       // Legacy search page URL → VitePress search launcher page.
       this.emitFile({
         type: 'asset',

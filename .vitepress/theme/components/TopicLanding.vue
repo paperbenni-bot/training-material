@@ -230,7 +230,7 @@ const isDev = import.meta.env.DEV
                 <span v-else class="gtn-table-dash">—</span>
               </td>
               <td>
-                <a v-if="t.recordings" class="gtn-icon-btn" :href="t.recordingsLink || (t.absLink || '/training-material' + t.link).replace(/\/tutorial\.html$/, '/recordings/')" title="Recordings" aria-label="Recordings">
+                <a v-if="t.recordings" class="gtn-icon-btn" :href="t.recordingsLink || (t.absLink || '/training-material' + t.link).replace(/\/tutorial\.html$/, '/recordings/')" target="_blank" rel="noopener" title="Recordings" aria-label="Recordings">
                   <i class="fa-solid fa-video" aria-hidden="true"></i>
                 </a>
                 <span v-else class="gtn-table-dash">—</span>
