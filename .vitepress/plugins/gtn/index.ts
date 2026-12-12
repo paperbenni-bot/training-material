@@ -1370,7 +1370,13 @@ export function copyAbsoluteAssetsPlugin(
     },
     generateBundle(_options: any, bundle: Record<string, any>) {
       const emitCopy = (fileName: string, src: string) => {
-        if (/\.css$/i.test(fileName.split(/[?#]/)[0])) deferredCss.set(fileName.split(/[?#]/)[0], src)
+        const clean = path.posix.normalize(fileName.split(/[?#]/)[0])
+        // Never clobber a file an earlier plugin already emitted at the
+        // same path (rendered slides decks, generated notebooks): the
+        // source copy would otherwise overwrite the rendered output
+        // for exactly those decks that prose links reference.
+        if (Object.prototype.hasOwnProperty.call(bundle, clean)) return
+        if (/\.css$/i.test(clean)) deferredCss.set(clean, src)
         else this.emitFile({ type: 'asset', fileName, source: fs.readFileSync(src) })
       }
       // Production full builds must fail loudly on missing referenced
