@@ -385,7 +385,7 @@ const rating = computed(() => {
         <span v-if="fm.gtn_workflows?.length" class="gtn-support-group">
           <i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Workflows:
           <template v-for="(w, i) in fm.gtn_workflows" :key="w">
-            <a :href="lite?.workflowLinks?.[i] || `/training-material/${dirPath}workflows/${w}`">{{ w.replace(/\.ga$/, '') }}</a><span v-if="i < fm.gtn_workflows.length - 1"> · </span>
+            <a :href="lite?.workflowLinks?.[i] || `/training-material/${dirPath}workflows/${w}`" target="_blank" rel="noopener" download>{{ w.replace(/\.ga$/, '') }}</a><span v-if="i < fm.gtn_workflows.length - 1"> · </span>
           </template>
         </span>
       </span>

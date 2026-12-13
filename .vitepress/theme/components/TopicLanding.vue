@@ -248,6 +248,9 @@ const isDev = import.meta.env.DEV
                     :key="w"
                     class="gtn-icon-btn"
                     :href="t.workflowLinks?.[wi] || `/training-material/topics/${t.topic}/tutorials/${t.slug}/workflows/${w}`"
+                    target="_blank"
+                    rel="noopener"
+                    download
                     :title="w"
                     aria-label="Workflow file"
                   >

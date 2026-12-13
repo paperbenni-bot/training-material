@@ -251,7 +251,7 @@ const feedbackEntryId = computed(() => {
             <ul>
               <li>
                 Right click this link:
-                <a :href="`/training-material/${dirPath}${adminTopic}-${pageSlug}.Rmd`">tutorial.Rmd</a>.
+                <a :href="`/training-material/${dirPath}${adminTopic}-${pageSlug}.Rmd`" target="_blank" rel="noopener" download>tutorial.Rmd</a>.
                 Save Link As...
               </li>
             </ul>
@@ -271,8 +271,8 @@ const feedbackEntryId = computed(() => {
             <ul>
               <li>
                 Right click one of these links:
-                <a :href="`/training-material/${dirPath}${adminTopic}-${pageSlug}.ipynb`">Jupyter Notebook (With Solutions)</a>,
-                <a :href="`/training-material/${dirPath}${adminTopic}-${pageSlug}-course.ipynb`">Jupyter Notebook (Without Solutions)</a>
+                <a :href="`/training-material/${dirPath}${adminTopic}-${pageSlug}.ipynb`" target="_blank" rel="noopener" download>Jupyter Notebook (With Solutions)</a>,
+                <a :href="`/training-material/${dirPath}${adminTopic}-${pageSlug}-course.ipynb`" target="_blank" rel="noopener" download>Jupyter Notebook (Without Solutions)</a>
               </li>
             </ul>
           </template>

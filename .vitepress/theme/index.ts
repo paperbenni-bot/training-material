@@ -18,15 +18,50 @@ import './style.css'
 export default {
   extends: DefaultTheme,
   Layout,
-  enhanceApp({ app }) {
-    // Slides decks and generated recordings/workflow pages are static
-    // HTML assets, not VitePress pages: the client router would
-    // intercept same-origin clicks and 404. Components already set
-    // target="_blank" on deck links; this guard covers the remaining
-    // surfaces (sidebar, search, prose, tables) globally — decks open
-    // in a new tab, generated pages do a full same-tab navigation
-    // (like the old site).
+  enhanceApp({ app, router }) {
+    // Slides decks, generated recordings/workflow pages, and downloadable
+    // assets (.ga workflows, notebooks, data files, ...) are static
+    // files, not VitePress pages: the client router would intercept
+    // same-origin clicks, rewrite e.g. ".ga" to ".ga.html", and 404.
+    // Components already set target="_blank" on deck (and now workflow/
+    // notebook) links; this guard covers the remaining surfaces
+    // (sidebar, search, prose, tables) globally — decks open in a new
+    // tab, generated pages and assets do a full same-tab navigation
+    // (like the old site; the browser downloads or renders the file).
     if (typeof window !== 'undefined') {
+      const isDeckPath = (p: string) => /\/slides(_[A-Z]+)*\.html?$/.test(p)
+      const isAssetPath = (p: string) =>
+        /\.(ga|ipynb|rmd|json|bib|tsv|csv|pdf|zip|gz|yml|yaml|txt)(\.html?)?$/i.test(p)
+      const isGeneratedPath = (p: string) =>
+        /\/recordings\/(index\.html)?$/.test(p) ||
+        (/\/workflows\/[^/]+\.html$/.test(p) && !p.endsWith('/index.html'))
+      const isStaticPath = (p: string) => isDeckPath(p) || isGeneratedPath(p) || isAssetPath(p)
+      // The router's own window-capture click handler runs before
+      // this document-capture guard and starts an async soft nav
+      // (pushState to e.g. ".ga.html", then a 404 render). When the
+      // asset response is a download it never unloads the document,
+      // so that soft nav would still win visually. Cancel the soft
+      // nav up front via onBeforeRouteChange (checked by router.go
+      // before any pushState); the click guard below then performs
+      // the real open/assign. The first route change is the initial
+      // page load — let it through so direct landings still boot.
+      const r = router as any
+      const prevOnBeforeRouteChange = r.onBeforeRouteChange
+      // True only until the initial route load lands (route.component
+      // is null before it; also keeps HMR re-registration correct).
+      let initialRouteChange = !r.route?.component
+      r.onBeforeRouteChange = async (href: string) => {
+        if (initialRouteChange) {
+          initialRouteChange = false
+          return prevOnBeforeRouteChange?.(href)
+        }
+        try {
+          if (isStaticPath(new URL(href, window.location.origin).pathname)) return false
+        } catch {
+          // fall through to the previous hook
+        }
+        return prevOnBeforeRouteChange?.(href)
+      }
       // Capture phase + no defaultPrevented bail for static patterns:
       // the router may already have preventDefaulted (it registers
       // first); forcing assign/open below still wins over its soft nav.
@@ -42,13 +77,10 @@ export default {
         }
         if (url.origin !== window.location.origin) return
         const p = url.pathname
-        if (/\/slides(_[A-Z]+)*\.html?$/.test(p)) {
+        if (isDeckPath(p)) {
           e.preventDefault()
           window.open(url.href, '_blank', 'noopener')
-        } else if (
-          /\/recordings\/(index\.html)?$/.test(p) ||
-          (/\/workflows\/[^/]+\.html$/.test(p) && !p.endsWith('/index.html'))
-        ) {
+        } else if (isGeneratedPath(p) || isAssetPath(p)) {
           e.preventDefault()
           window.location.assign(url.href)
         }
