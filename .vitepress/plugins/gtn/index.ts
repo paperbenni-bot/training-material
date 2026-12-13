@@ -12,7 +12,7 @@ import { fenceMask, KNOWN_TAGS } from './sanitize.ts'
 // Page-level components injected by the transform() injection block
 // below (feedback/search/privacy pages): register them so
 // escapeUnknownTags leaves their tags intact during expansion.
-for (const t of ['feedbackembed', 'searchlauncher', 'dataprivacyprefs']) KNOWN_TAGS.add(t)
+for (const t of ['feedbackembed', 'searchlauncher', 'dataprivacyprefs', 'themeprefs']) KNOWN_TAGS.add(t)
 import type { Ctx } from './types.ts'
 
 /** Jekyll `page.dir`: directory portion of page.url (trailing slash).
@@ -454,6 +454,19 @@ export function gtnMdPlugin(root: string) {
             '\n\nOpt out from sentry:\n\n<DataPrivacyPrefs part="sentry" />\n\n' +
             trimHead(workBody.slice(settingsCut, storageCut)) +
             '\n\n<DataPrivacyPrefs part="storage" />\n'
+        }
+      } else if (relSlash === 'user/theme.md') {
+        // Keep authored prose/headings; swap inline <select>/<script>
+        // preference widgets for the Vue component (same storage keys).
+        const colourCut = workBody.indexOf('<select')
+        const fontsCut = workBody.indexOf('## Fonts')
+        const fontSelectCut = fontsCut >= 0 ? workBody.indexOf('<select', fontsCut) : -1
+        if (colourCut >= 0 && fontsCut > colourCut && fontSelectCut > fontsCut) {
+          workBody =
+            workBody.slice(0, colourCut).trimEnd() +
+            '\n\n<ThemePrefs part="brightness" />\n\n' +
+            workBody.slice(fontsCut, fontSelectCut).trimEnd() +
+            '\n\n<ThemePrefs part="fonts" />\n'
         }
       }
       // gtn_stats snippet (embedded by about.md etc.): its site.*

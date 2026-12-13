@@ -12,6 +12,7 @@ import StatsDashboard from './components/StatsDashboard.vue'
 import FeedbackEmbed from './components/FeedbackEmbed.vue'
 import DataPrivacyPrefs from './components/DataPrivacyPrefs.vue'
 import SearchLauncher from './components/SearchLauncher.vue'
+import ThemePrefs from './components/ThemePrefs.vue'
 import './style.css'
 
 export default {
@@ -64,5 +65,6 @@ export default {
     app.component('FeedbackEmbed', FeedbackEmbed)
     app.component('DataPrivacyPrefs', DataPrivacyPrefs)
     app.component('SearchLauncher', SearchLauncher)
+    app.component('ThemePrefs', ThemePrefs)
   },
 } satisfies Theme

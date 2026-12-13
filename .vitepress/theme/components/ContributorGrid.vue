@@ -84,6 +84,14 @@ const people = computed(() =>
     .map((c: any) => ({ ...c, count: (gtn.byContributor[c.id] || []).length }))
     .sort((a: any, b: any) => b.count - a.count || a.name.localeCompare(b.name)),
 )
+
+// Organisations + funders heroes from the old hall-of-fame layout.
+// The scan merges GRANTS.yaml + ORGANISATIONS.yaml into one funders
+// list (no kind field), so they render under a single heading until
+// the scan splits them (see audit report spec).
+const funders = computed(() =>
+  ((gtn as any).funders || []).filter((f: any) => f && (f.name || f.id)),
+)
 </script>
 
 <template>
@@ -113,5 +121,21 @@ const people = computed(() =>
         <span v-if="p.count" class="gtn-contrib-count">{{ p.count }} tutorial{{ p.count === 1 ? '' : 's' }}</span>
       </component>
     </div>
+
+    <template v-if="funders.length">
+      <h2>Contributing Organizations &amp; Funders</h2>
+      <div class="gtn-contrib-cards">
+        <component
+          :is="f.url ? 'a' : 'div'"
+          v-for="f in funders"
+          :key="f.id"
+          class="gtn-contrib-card"
+          :href="f.url || undefined"
+        >
+          <img v-if="f.avatar" :src="f.avatar" :alt="f.name" loading="lazy" />
+          <span class="gtn-contrib-name">{{ f.name }}</span>
+        </component>
+      </div>
+    </template>
   </div>
 </template>

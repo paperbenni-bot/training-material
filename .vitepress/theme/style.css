@@ -781,3 +781,91 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 @media (max-width: 479px) {
   .gtn-whatis img { width: 72px; }
 }
+
+/* --- GTN Toots (Mastodon feed; structure mirrors assets/js/emfed/toots.css,
+   colors adapted from fixed #ccc/#999 to VP tokens for dark mode) --- */
+.gtn-toots .toots {
+  list-style: none; padding: 0; margin: 0;
+  /* Old layout capped the column at 400px; the new homepage section is
+     full-width, so cap at a readable measure instead. */
+  max-width: 44rem;
+}
+.gtn-toots .toot {
+  border-bottom: 1px solid var(--vp-c-divider);
+  padding: 1rem 0;
+}
+.gtn-toots .toot:first-child { padding-top: 0.25rem; }
+.gtn-toots .toot:last-child { border-bottom: none; }
+.gtn-toots .permalink {
+  display: block; text-decoration: none;
+  color: var(--vp-c-text-2); font-size: 0.9em;
+  margin-bottom: 0.35rem;
+}
+.gtn-toots .permalink:hover { text-decoration: underline; color: var(--vp-c-brand-1); }
+.gtn-toots .user {
+  display: flex; align-items: center; gap: 0.5rem;
+  text-decoration: none; color: var(--vp-c-text-1);
+  min-width: 0;
+}
+.gtn-toots .user-names { display: flex; flex-direction: column; min-width: 0; }
+.gtn-toots .avatar {
+  border-radius: 6px; flex: none; margin: 0;
+  background: var(--vp-c-bg-soft);
+}
+.gtn-toots .display-name {
+  font-weight: 700; display: block; overflow-wrap: anywhere;
+}
+.gtn-toots .user:hover .display-name { text-decoration: underline; }
+.gtn-toots .username {
+  display: block; color: var(--vp-c-text-2); font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+.gtn-toots .boost { margin-bottom: 0.35rem; font-size: 0.9em; column-gap: 0.35rem; }
+.gtn-toots .boost::before { content: "♺"; font-size: 140%; flex: none; }
+.gtn-toots .boost .username { display: none; }
+.gtn-toots .body {
+  clear: both; margin-top: 0.85em; color: var(--vp-c-text-1);
+  overflow-wrap: anywhere;
+}
+.gtn-toots .body p { margin: 0 0 0.6em; }
+.gtn-toots .body p:last-child { margin-bottom: 0; }
+.gtn-toots .body a { color: var(--vp-c-brand-1); overflow-wrap: anywhere; }
+/* Keep the text in the page but not display it (Mastodon link truncation). */
+.gtn-toots .body .invisible {
+  display: inline-block; font-size: 0; line-height: 0;
+  width: 0; height: 0; position: absolute;
+}
+.gtn-toots .body .ellipsis::after { content: "…"; }
+.gtn-toots .attachment {
+  display: block; width: 100%; max-width: 100%;
+  aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden;
+  margin-top: 0.75rem; background: var(--vp-c-bg-soft);
+}
+.gtn-toots img.attachment {
+  width: 100%; height: 100%; object-fit: cover; display: block; margin: 0;
+}
+.gtn-toots-follow { margin-top: 1rem; }
+.gtn-toots-follow a {
+  color: var(--vp-c-brand-1); font-weight: 600; text-decoration: none;
+}
+.gtn-toots-follow a:hover { text-decoration: underline; }
+.gtn-toots-skeleton { max-width: 44rem; }
+.gtn-toots-skeleton-item {
+  display: flex; flex-direction: column; gap: 0.5rem;
+  border-bottom: 1px solid var(--vp-c-divider); padding: 1rem 0;
+}
+.gtn-toots-skeleton-bar {
+  display: block; height: 1em; border-radius: 4px;
+  background: var(--vp-c-bg-soft);
+}
+.gtn-toots-skeleton-date { width: 10rem; height: 0.85em; }
+.gtn-toots-skeleton-user { width: 14rem; height: 2.2em; }
+.gtn-toots-skeleton-short { width: 62%; }
+.gtn-toots .gtn-toots-skeleton-bar { max-width: 100%; }
+/* Focus (design-system a11y, mirrors the rule above). */
+.gtn-toots .user:focus-visible,
+.gtn-toots .permalink:focus-visible,
+.gtn-toots .attachment:focus-visible,
+.gtn-toots-follow a:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px;
+}

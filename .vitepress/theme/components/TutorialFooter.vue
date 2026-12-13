@@ -176,6 +176,45 @@ const recordings = computed(() => {
     .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')))
 })
 
+// Aggregate rating for the #feedback-responses block, mirroring the
+// header Rating line (scan ratingsByPath; empty when the feedback
+// dataset has not been generated into the tree).
+const relPathFooter = computed(() => page.value.relativePath.replace(/\\/g, '/'))
+const ratingSummary = computed(() => {
+  const byPath = (gtn as any).ratingsByPath || {}
+  const lang = fm.value.lang ? String(fm.value.lang) : ''
+  const candidates = [
+    relPathFooter.value,
+    `${dirPath.value}tutorial.md`,
+    `${dirPath.value}slides.html`,
+    ...(lang && lang.toLowerCase() !== 'en'
+      ? [`${dirPath.value}tutorial_${lang.toUpperCase()}.md`, `${dirPath.value}slides_${lang.toUpperCase()}.html`]
+      : []),
+  ]
+  for (const c of candidates) {
+    const r = byPath[c]
+    if (r && r.total > 0) return r
+  }
+  return null
+})
+
+// Series box for the "contributing" topic tutorials, mirroring the
+// old layout's topic.name == "contributing" agenda block.
+const contributingSeries = computed(() => {
+  if (adminTopic.value !== 'contributing') return []
+  return ((gtn as any).tutorialsByTopic?.contributing || []).filter((t: any) => t.title)
+})
+
+function finishTutorial() {
+  done.value = true
+  try {
+    const w: any = window as any
+    if (typeof w.plausible === 'function') {
+      w.plausible('TutorialComplete', { props: { path: window.location.pathname } })
+    }
+  } catch {}
+}
+
 // Material id for the feedback form's entry.1235803833 field, matching
 // the Jekyll layout's own_material_id (topic/slug, plus ":lang").
 const feedbackEntryId = computed(() => {
@@ -243,7 +282,7 @@ const feedbackEntryId = computed(() => {
 
     <section class="gtn-footer-sec">
       <h2>You've Finished the Tutorial</h2>
-      <button class="gtn-btn" :disabled="done" @click="done = true">
+      <button class="gtn-btn" :disabled="done" @click="finishTutorial">
         {{ done ? 'Congrats! Thanks for letting us know!' : 'I finished this tutorial' }}
       </button>
       <p v-if="done">Please also consider filling out the feedback form below!</p>
@@ -375,6 +414,46 @@ const feedbackEntryId = computed(() => {
         Did you use this material as a learner or student? Click the form below to leave feedback.
       </p>
       <FeedbackEmbed :entry-id="feedbackEntryId" />
+    </section>
+
+    <!-- Anchor target for the header Rating link (#feedback-responses).
+         Aggregate only for now: per-star histogram and free-text
+         responses need feedbackResponsesByPath from the scan
+         (metadata/feedback2.yaml entries) — see audit report. -->
+    <section id="feedback-responses" class="gtn-footer-sec">
+      <details>
+        <summary><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Feedback responses</summary>
+        <p v-if="ratingSummary">
+          <i class="fa-solid fa-star" aria-hidden="true"></i>
+          Rating: {{ ratingSummary.average.toFixed(1) }}
+          ({{ ratingSummary.recent }} recent ratings, {{ ratingSummary.total }} all time)
+        </p>
+        <p v-else>
+          No feedback has been received yet for this training. Be the first one by filling in
+          the feedback form above.
+        </p>
+      </details>
+    </section>
+
+    <section v-if="contributingSeries.length" class="gtn-footer-sec">
+      <div class="gtn-box gtn-box-agenda">
+        <div class="gtn-box-title">
+          <i class="fa-solid fa-list" aria-hidden="true"></i>
+          <span>Developing GTN training material</span>
+        </div>
+        <div class="gtn-box-body">
+          <p>This tutorial is part of a series to develop GTN training material, feel free to also look at:</p>
+          <ol>
+            <li v-for="t in contributingSeries" :key="t.slug">
+              <a :href="t.absLink || '/training-material' + t.link">{{ t.title }}</a>
+              <template v-if="t.slidesLink">
+                ·
+                <a :href="t.slidesLink" target="_blank" rel="noopener">Slides</a>
+              </template>
+            </li>
+          </ol>
+        </div>
+      </div>
     </section>
 
     <section class="gtn-footer-sec">

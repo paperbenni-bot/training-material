@@ -8,7 +8,7 @@ import ContributorChip from './ContributorChip.vue'
 const { frontmatter, page } = useData()
 const fm = computed(() => frontmatter.value as Record<string, any>)
 
-import { fmtDate as fmt, fmtRange, fmHtml, hallOfFameLink } from '../utils'
+import { fmtDate as fmt, fmtRange, fmHtml, hallOfFameLink, resolveRequirements } from '../utils'
 const range = computed(() => fmtRange(fm.value.date_start ? String(fm.value.date_start).slice(0, 10) : '', fm.value.date_end ? String(fm.value.date_end).slice(0, 10) : undefined))
 const modeLabel = computed(() => {
   const m = String(fm.value.mode || '')
@@ -72,6 +72,33 @@ const funding = computed(() => {
     })
     .filter(Boolean)
 })
+const coverSrc = computed(() => {
+  const c = fm.value['cover-image'] || fm.value.cover
+  if (!c) return ''
+  const s = String(c)
+  return /^https?:\/\//.test(s) ? s : '/training-material/' + s.replace(/^\//, '')
+})
+const geo = computed(() => {
+  const g = fm.value.location?.geo
+  if (!g || g.lat == null || g.lon == null) return null
+  return { lat: Number(g.lat), lon: Number(g.lon) }
+})
+const requirements = computed(() =>
+  resolveRequirements(fm.value.requirements, gtn).filter((r) => r.label?.trim()),
+)
+// Registration state, mirroring _layouts/event.html's sidebar button.
+const regCta = computed(() => {
+  if (fm.value.external) return null
+  const today = new Date().toISOString().slice(0, 10)
+  const end = String(fm.value.date_end || fm.value.date_start || '').slice(0, 10)
+  const deadline = String(fm.value.registration?.deadline || fm.value.date_start || '').slice(0, 10)
+  if (end && end < today) return { label: 'Event is Over', href: undefined }
+  if (deadline && deadline < today) return { label: 'Registration is closed', href: undefined }
+  if (fm.value.registration?.open === false) return { label: 'Registration opens soon!', href: undefined }
+  if (fm.value.registration?.link)
+    return { label: 'Register Now!', href: String(fm.value.registration.link), deadline }
+  return null
+})
 const hasMeta = computed(
   () =>
     !!range.value ||
@@ -100,9 +127,48 @@ const hasMeta = computed(
       <a class="gtn-btn" :href="fm.external">Course Page</a>
     </div>
 
+    <img
+      v-if="coverSrc"
+      class="gtn-event-cover"
+      :src="coverSrc"
+      :alt="fm['cover-image-alt'] || fm.coveralt || fm.title"
+    />
+    <p v-if="regCta" class="gtn-event-cta">
+      <a v-if="regCta.href" class="gtn-btn" :href="regCta.href" target="_blank" rel="noopener">{{ regCta.label }}</a>
+      <span v-else class="gtn-btn" aria-disabled="true">{{ regCta.label }}</span>
+      <span v-if="regCta.href && regCta.deadline"> (deadline: {{ fmt(regCta.deadline) }})</span>
+    </p>
+    <p v-if="fm.short_id" class="gtn-meta">
+      <i class="fa-solid fa-fingerprint" aria-hidden="true"></i>
+      <abbr title="Persistent URL">PURL</abbr>:
+      <a :href="`https://gxy.io/GTN:${fm.short_id}`">https://gxy.io/GTN:{{ fm.short_id }}</a>
+    </p>
+    <div v-if="fm.audience && String(fm.audience).trim()">
+      <h3>Who is this course for?</h3>
+      <div v-html="fmHtml(fm.audience)"></div>
+    </div>
+    <div v-if="requirements.length">
+      <h3 id="requirements">Requirements</h3>
+      <p>Before joining this event, we recommend you to have a look at:</p>
+      <ul>
+        <li v-for="(r, i) in requirements" :key="i">
+          <a v-if="r.href" :href="r.href">{{ r.label }}</a>
+          <span v-else>{{ r.label }}</span>
+        </li>
+      </ul>
+    </div>
+
     <div v-if="hasMeta" class="gtn-event-meta">
       <p v-if="range"><i class="fa-regular fa-calendar" aria-hidden="true"></i> {{ range }}</p>
-      <p v-if="locationLabel"><i class="fa-solid fa-location-dot" aria-hidden="true"></i> {{ locationLabel }}</p>
+      <p v-if="locationLabel">
+        <i class="fa-solid fa-location-dot" aria-hidden="true"></i> {{ locationLabel }}
+        <a
+          v-if="geo"
+          :href="`https://www.openstreetmap.org/?mlat=${geo.lat}&mlon=${geo.lon}#map=14/${geo.lat}/${geo.lon}`"
+          target="_blank"
+          rel="noopener"
+        >(map)</a>
+      </p>
       <p v-if="fm.cost"><i class="fa-solid fa-tag" aria-hidden="true"></i> Cost: {{ fm.cost }}</p>
       <p v-if="fm.registration?.link">
         <i class="fa-solid fa-marker" aria-hidden="true"></i>
@@ -113,7 +179,7 @@ const hasMeta = computed(
         <i class="fa-solid fa-envelope" aria-hidden="true"></i>
         <a :href="`mailto:${fm.contact_email}`">{{ fm.contact_email }}</a>
       </p>
-      <p v-if="fm.date_start" class="gtn-cal-btns">
+      <p v-if="fm.date_start && !fm.hide_calendar_buttons" class="gtn-cal-btns">
         Add to calendar:
         <a class="gtn-btn gtn-btn-alt" :href="calLink('google')" target="_blank" rel="noopener">Google</a>
         <a class="gtn-btn gtn-btn-alt" :href="calLink('outlook')" target="_blank" rel="noopener">Outlook</a>

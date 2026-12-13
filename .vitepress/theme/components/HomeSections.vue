@@ -9,6 +9,7 @@ const imgAdmins = '/training-material/assets/images/galaxy-for-admins.svg'
 const imgDevelopers = '/training-material/assets/images/galaxy-for-developers.svg'
 const imgTrainers = '/training-material/assets/images/galaxy-for-trainers.svg'
 import { hallOfFameLink } from '../utils'
+import TootsFeed from './TootsFeed.vue'
 
 const topics: any[] = Object.values(gtn.topics)
   .filter((t: any) => !t.hidden)
@@ -258,6 +259,9 @@ const fmtRange = (e: any) =>
         </p>
       </div>
     </section>
+
+    <!-- GTN Toots (old home.html: after News in the side column, before Funding) -->
+    <TootsFeed />
 
     <!-- Funding -->
     <section class="gtn-home-section">

@@ -7,6 +7,14 @@ import gtn from '../../.generated/gtn-data.json'
 const { frontmatter, page } = useData()
 const fm = computed(() => frontmatter.value as Record<string, any>)
 const relPath = computed(() => page.value.relativePath.replace(/\\/g, '/'))
+// Page-view metrics link from the old Settings menu (_includes/extras.html):
+// Plausible dashboard filtered to this page (/training-material/... path).
+const pageViewUrl = computed(() => {
+  const p =
+    '/training-material/' +
+    page.value.relativePath.replace(/\\/g, '/').replace(/\.md$/, '.html')
+  return `https://plausible.galaxyproject.eu/training.galaxyproject.org?period=12mo&page=${encodeURIComponent(p)}`
+})
 </script>
 
 <template>
@@ -34,6 +42,18 @@ const relPath = computed(() => page.value.relativePath.replace(/\\/g, '/'))
           <li><a href="/training-material/SECURITY.html">Security Policy</a></li>
           <li><a href="/training-material/faqs/gtn/fair_training.html">100% FAIR Training Policy</a></li>
           <li><a href="/training-material/faqs/gtn/collaborative_development.html">Collaborative Development</a></li>
+          <li><a href="/training-material/editorial-board.html">Editorial Board</a></li>
+          <li><a href="/training-material/licenses.html">License Overview</a></li>
+          <li><a href="/training-material/references.html">References</a></li>
+        </ul>
+        <span class="gtn-footer-h">Preferences &amp; Instructor Utilities</span>
+        <ul>
+          <li><a href="/training-material/user/theme.html">Theme</a></li>
+          <li><a href="/training-material/user/privacy.html">Data Privacy</a></li>
+          <li><a href="/training-material/stats/index.html">GTN statistics</a></li>
+          <li><a href="/training-material/feedback.html">GTN feedback</a></li>
+          <li><a :href="pageViewUrl" target="_blank" rel="noopener">Page View Metrics</a></li>
+          <li><a href="https://training.galaxyproject.org/archive/">Previous Versions (archive)</a></li>
         </ul>
         <span class="gtn-footer-h">Page</span>
         <ul>

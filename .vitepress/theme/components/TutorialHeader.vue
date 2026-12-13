@@ -120,6 +120,56 @@ const showServers = computed(
 const hasServerContent = computed(
   () => !!topic.value?.docker_image || !!(gtn.servers && gtn.servers.length),
 )
+// Input/answer histories and recordings are authored frontmatter
+// (input_histories/answer_histories/recordings/slide_recordings),
+// rendered as dropdowns by _includes/resource-*.html in the old
+// layout's Supporting Materials list. Tours are NOT frontmatter —
+// the Jekyll topic filter derives them from tours/*.yaml on disk,
+// which the scan does not emit yet (see audit report spec).
+type HistoryEntry = { label: string; history: string; date?: string }
+const normHistories = (v: any): HistoryEntry[] =>
+  (Array.isArray(v) ? v : [])
+    .map((h: any) => ({
+      label: String(h?.label || h?.history || '').trim(),
+      history: String(h?.history || '').trim(),
+      date: h?.date ? String(h.date).slice(0, 10) : undefined,
+    }))
+    .filter((h) => h.history)
+const inputHistories = computed(() => normHistories(fm.value.input_histories))
+const answerHistories = computed(() => normHistories(fm.value.answer_histories))
+
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const recAnchor = (d: string) => {
+  const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  return m ? `${Number(m[3])}-${MONTHS_LONG[Number(m[2]) - 1].toLowerCase()}-${m[1]}` : ''
+}
+const recordingsList = computed(() => {
+  const seen = new Set<string>()
+  const out: { type: string; date: string; length?: string; href: string }[] = []
+  const base =
+    (lite.value as any)?.recordingsLink ||
+    `/training-material/${dirPath.value}recordings/`
+  const push = (r: any, kind: string) => {
+    const key = `${r?.youtube_id || ''}|${String(r?.date || '')}|${kind}`
+    if (seen.has(key)) return
+    seen.add(key)
+    const type = String(r?.type || kind)
+    const anchor = recAnchor(String(r?.date || ''))
+    out.push({
+      type,
+      date: String(r?.date || '').slice(0, 10),
+      length: r?.length ? String(r.length) : undefined,
+      href: anchor ? `${base}#${type.toLowerCase()}-recording-${anchor}` : base,
+    })
+  }
+  for (const r of fm.value.slide_recordings || []) push(r, 'Lecture')
+  for (const r of fm.value.recordings || []) push(r, 'Tutorial')
+  return out
+    .filter((r) => r.date)
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+})
+const hasRecordings = computed(() => !!(lite.value as any)?.recordings || recordingsList.value.length > 0)
+
 // Hide the whole Supporting Materials block when there is nothing to
 // offer (no slides/Zenodo/FAQs/notebook/workflows/servers) — the old
 // layout renders the bare header there, which reads as broken.
@@ -130,6 +180,9 @@ const hasSupport = computed(
     !!fm.value.zenodo_link ||
     !!fm.value.gtn_has_faqs ||
     !!fm.value.notebook ||
+    inputHistories.value.length > 0 ||
+    answerHistories.value.length > 0 ||
+    hasRecordings.value ||
     !!(fm.value.gtn_workflows && fm.value.gtn_workflows.length),
 )
 const revisionUrl = computed(
@@ -184,6 +237,28 @@ const rating = computed(() => {
 <template>
   <div class="gtn-tutorial-header vp-doc">
     <h1>{{ fm.title }}</h1>
+
+    <div v-if="fm.hands_on === 'external'" class="gtn-alert gtn-alert-warning" role="alert">
+      <h4>External Tutorial</h4>
+      <p>
+        Oops! This is not the tutorial you are looking for, please go to the
+        <a v-if="fm.hands_on_url" :href="fm.hands_on_url">external tutorial</a>
+        <span v-else>external tutorial</span> to find it.
+      </p>
+      <p>
+        If you reached this page there was likely a bug somewhere on the GTN, please consider
+        reporting it on
+        <a href="https://github.com/galaxyproject/training-material/issues">GitHub</a> or
+        <a href="https://matrix.to/#/#Galaxy-Training-Network_Lobby:gitter.im">Matrix chat</a>.
+      </p>
+    </div>
+    <div v-else-if="fm.draft === true || fm.draft === 'true'" class="gtn-alert gtn-alert-warning" role="alert">
+      <h4>Under Development!</h4>
+      <p>
+        This tutorial is not in its final state. The content may change a lot in the next months.
+        Because of this status, it is also not listed in the topic pages.
+      </p>
+    </div>
 
     <p v-if="authors.length" class="gtn-byline">
       <span class="gtn-role-label">Author(s)</span>
@@ -256,6 +331,64 @@ const rating = computed(() => {
         </a>
         <a v-if="fm.notebook" class="gtn-btn gtn-btn-alt" href="#tutorial-notebook">
           <i class="fa-solid fa-laptop" aria-hidden="true"></i> Notebook
+        </a>
+        <details v-if="inputHistories.length" class="gtn-support-group">
+          <summary class="gtn-btn gtn-btn-alt">
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Input Histories
+          </summary>
+          <ul>
+            <li v-for="(h, i) in inputHistories" :key="i">
+              <a :href="h.history" target="_blank" rel="noopener">{{ h.label }}</a>
+              <span v-if="h.date" class="gtn-list-sub">{{ h.date }}</span>
+            </li>
+            <li>
+              <a href="/training-material/faqs/gtn/gtn_example_histories.html">
+                <i class="fa-solid fa-circle-question" aria-hidden="true"></i> How to Use This
+              </a>
+            </li>
+          </ul>
+        </details>
+        <details v-if="answerHistories.length" class="gtn-support-group">
+          <summary class="gtn-btn gtn-btn-alt">
+            <i class="fa-solid fa-list-check" aria-hidden="true"></i> Answer Histories
+          </summary>
+          <ul>
+            <li v-for="(h, i) in answerHistories" :key="i">
+              <a :href="h.history" target="_blank" rel="noopener">{{ h.label }}</a>
+              <span v-if="h.date" class="gtn-list-sub">{{ h.date }}</span>
+            </li>
+            <li>
+              <a href="/training-material/faqs/gtn/gtn_example_histories.html">
+                <i class="fa-solid fa-circle-question" aria-hidden="true"></i> How to Use This
+              </a>
+            </li>
+          </ul>
+        </details>
+        <details v-if="recordingsList.length" class="gtn-support-group">
+          <summary class="gtn-btn gtn-btn-alt">
+            <i class="fa-solid fa-video" aria-hidden="true"></i> Recordings
+          </summary>
+          <ul>
+            <li v-for="(r, i) in recordingsList" :key="i">
+              <a :href="r.href" target="_blank" rel="noopener">
+                {{ r.type }} ({{ r.date }})<template v-if="r.length"> – {{ r.length }}</template>
+              </a>
+            </li>
+            <li>
+              <a :href="(lite as any)?.recordingsLink || `/training-material/${dirPath}recordings/`" target="_blank" rel="noopener">
+                <i class="fa-solid fa-video" aria-hidden="true"></i> View All
+              </a>
+            </li>
+          </ul>
+        </details>
+        <a
+          v-else-if="hasRecordings"
+          class="gtn-btn gtn-btn-alt"
+          :href="(lite as any)?.recordingsLink || `/training-material/${dirPath}recordings/`"
+          target="_blank"
+          rel="noopener"
+        >
+          <i class="fa-solid fa-video" aria-hidden="true"></i> Recordings
         </a>
         <span v-if="fm.gtn_workflows?.length" class="gtn-support-group">
           <i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Workflows:
