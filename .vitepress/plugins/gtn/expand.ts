@@ -1,7 +1,7 @@
 // Liquid expansion: snippets/includes/tags/vars/loops into markdown.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { BASE } from './types.ts'
+import { BASE, BOX_CLASSES } from './types.ts'
 import {
   evalCond,
   evalExpr,
@@ -515,6 +515,207 @@ function processForBlocks(text: string, ctx: Ctx, data: ReturnType<typeof scanSi
   return text
 }
 
+/** {% file_exists <path> %} (file_exists.rb): renders the string
+ *  "true"/"false" for fs existence under the site source root. The
+ *  argument is rendered through Liquid first (nested {{ }} and bare
+ *  vars resolve, mirroring the Ruby tag re-parsing its markup).
+ *  Only authored use today is _layouts/tutorial_hands_on.html
+ *  (capture + `== "true"` gate for the FAQ resource link), which the
+ *  POC renders from index.ts chrome instead — but evaluating it here
+ *  keeps capture semantics correct for any content/include use and
+ *  removes the old silent strip. */
+function renderFileExistsTags(text: string, ctx: Ctx, root: string): string {
+  return text.replace(/\{%-?\s*file_exists\s+([^%]*?)-?%\}/g, (_m, argRaw) => {
+    let a = String(argRaw).trim()
+    a = a.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_mm, e) => resolveVar(String(e), ctx)).trim()
+    if (/^["'].*["']$/.test(a)) a = a.slice(1, -1)
+    else if (!/[\s./]/.test(a)) {
+      const v = evalExpr(a, ctx)
+      if (typeof v === 'string' && v) a = v
+    }
+    return fs.existsSync(path.join(root, a)) ? 'true' : 'false'
+  })
+}
+
+/** Bare-paragraph IAL boxes: a lone paragraph (no `>` prefix)
+ *  immediately followed by a col-0 `{: .<box-class>}` line. Kramdown
+ *  attaches the IAL to the preceding block (old site: `<p
+ *  class="comment">` / `<figure class="comment">`), but GTN boxes are
+ *  blockquote-form, so synthesize the `>`-prefixed form here and let
+ *  boxify() make the <GtnBox> (visual parity with the styled old
+ *  block). Deliberately narrow: the paragraph must be one contiguous
+ *  non-blank block directly above the IAL, preceded by a blank line
+ *  or BOF, and contain no list/heading/fence/table/HTML/IAL lines —
+ *  prose with trailing inline {:...} attrs, heading IALs and
+ *  non-box classes are never touched. A single standalone image line
+ *  is excluded: captioned images become <figure> in figurifyImages
+ *  (which merges this IAL as the figure's class, as kramdown did). */
+function synthesizeBareIalBoxes(text: string): string {
+  const lines = text.split('\n')
+  const mask = fenceMask(lines)
+  const badParaLine = (l: string) =>
+    l.trim() === '' ||
+    /^\s*>/.test(l) ||
+    /^\s*([-*+]|\d+\.)\s/.test(l) ||
+    /^#{1,6}\s/.test(l) ||
+    /^\s*\{:/.test(l) ||
+    /^\s*</.test(l) ||
+    /^\s*\|/.test(l) ||
+    /^\s*(```|~~~)/.test(l) ||
+    /^ {4,}/.test(l) ||
+    /^\s*[-*_]{3,}\s*$/.test(l) ||
+    /^\s*\[[^\]]+\]:/.test(l)
+  const isImageOnlyLine = (l: string) => /^\s*!\[[^\]]*\]\([^)]*\)\s*(\{:[^}]*\})?\s*$/.test(l)
+  for (let i = 0; i < lines.length; i++) {
+    if (mask.has(i)) continue
+    const ial = lines[i].match(/^\{:\s*\.([\w-]+)\}\s*$/)
+    if (!ial || !BOX_CLASSES.includes(ial[1])) continue
+    let j = i - 1
+    while (j >= 0 && lines[j].trim() !== '' && !mask.has(j)) j--
+    if (j >= 0 && lines[j].trim() !== '') continue // fence directly above: leave alone
+    const para = lines.slice(j + 1, i)
+    if (!para.length || para.some(badParaLine)) continue
+    if (para.length === 1 && isImageOnlyLine(para[0])) continue
+    for (let k = j + 1; k < i; k++) lines[k] = `> ${lines[k]}`
+  }
+  return lines.join('\n')
+}
+
+const imageDimCache = new Map<string, [number, number] | null>()
+
+/** PNG/GIF/JPEG header dimensions for a local image, mirroring
+ *  Gtn::Images.html_image_dimensions (images.rb; FastImage) minus
+ *  SVG/WebP. Relative URLs resolve against the page dir (Ruby's
+ *  tuto_dir); /training-material/... against the site root. Remote
+ *  and data: URLs are never touched. Cached per absolute path; only
+ *  the first 512KB is read (JPEG SOF markers live early). */
+function imageDimensionsFor(urlRaw: string, ctx: Ctx, root: string): [number, number] | null {
+  const url = String(urlRaw).split(/[?#]/)[0]
+  if (!url || /^(https?:)?\/\//i.test(url) || /^data:/i.test(url)) return null
+  const abs = url.startsWith('/training-material/')
+    ? path.join(root, url.slice('/training-material/'.length))
+    : url.startsWith('/')
+      ? path.join(root, url.slice(1))
+      : path.resolve(ctx.fileDir, url)
+  const hit = imageDimCache.get(abs)
+  if (hit !== undefined) return hit
+  let dims: [number, number] | null = null
+  let fd: number | null = null
+  try {
+    fd = fs.openSync(abs, 'r')
+    const buf = Buffer.alloc(512 * 1024)
+    const n = fs.readSync(fd, buf, 0, buf.length, 0)
+    const b = buf.subarray(0, n)
+    if (n >= 24 && b.toString('latin1', 1, 4) === 'PNG') {
+      dims = [b.readUInt32BE(16), b.readUInt32BE(20)]
+    } else if (n >= 10 && b.toString('latin1', 0, 4) === 'GIF8') {
+      dims = [b.readUInt16LE(6), b.readUInt16LE(8)]
+    } else if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+      let off = 2
+      while (off + 9 <= n) {
+        if (b[off] !== 0xff) {
+          off++
+          continue
+        }
+        let marker = b[off + 1]
+        while (marker === 0xff && off + 2 < n) {
+          off++
+          marker = b[off + 1]
+        }
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          off += 2
+          continue
+        }
+        const len = b.readUInt16BE(off + 2)
+        const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+        if (isSof) {
+          dims = [b.readUInt16BE(off + 7), b.readUInt16BE(off + 5)]
+          break
+        }
+        if (len < 2) break
+        off += 2 + len
+      }
+    }
+  } catch {
+    dims = null
+  } finally {
+    if (fd !== null) fs.closeSync(fd)
+  }
+  if (dims && (dims[0] <= 0 || dims[1] <= 0)) dims = null
+  imageDimCache.set(abs, dims)
+  return dims
+}
+
+/** Jekyll figurify (jekyll-figurify.rb + _config.yml `figurify:`):
+ *  a markdown image with a non-empty double-quoted title becomes
+ *  `<figure id="figure-N" style="max-width: 90%;">` wrapping the img,
+ *  an "Open image in new tab" link and a figcaption prefixed
+ *  "Figure N:" (N = per-page counter in document order, the target
+ *  of authored (#figure-N) links). Slides layouts are skipped
+ *  (config skip_layouts: remark decks keep markdown images).
+ *  Deliberately narrower than the Ruby gsub: only images that are
+ *  the sole content of their line (modulo quote/indent prefix) are
+ *  transformed — inline/table/heading images stay markdown, as do
+ *  title-less images (the Ruby second pass made those raw <img>s;
+ *  VitePress handles markdown images itself). A col-0 `{: .cls}`
+ *  line directly after a generated figure merges as the figure's
+ *  class (kramdown block IAL on the HTML block). */
+const FIG_SKIP_TITLES = new Set(['Example of an image with a caption'])
+function figurifyImages(text: string, ctx: Ctx, root: string): string {
+  const layout = String(ctx.fm.layout || ctx.fm.gtn_layout || '')
+  if (['introduction_slides', 'tutorial_slides', 'base_slides'].includes(layout)) return text
+  const escAttr = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  const lines = text.split('\n')
+  const mask = fenceMask(lines)
+  let num = 0
+  const out = lines.map((line, idx) => {
+    if (mask.has(idx)) return line
+    const m = line.match(/^(\s*(?:>\s*)*)!\[([^\]]*)\]\(\s*(\S+)(?:\s+"([^"]*)")?\s*\)(\{:([^}]*)\})?\s*$/)
+    if (!m) return line
+    const [, prefix, altRaw, url, title, , ialRaw] = m
+    if (!title || FIG_SKIP_TITLES.has(title) || url.startsWith('<')) return line
+    num++
+    let alt = String(altRaw).replace(/"/g, '&quot;')
+    if (alt.trim().length && !/[.!?]\s*$/.test(alt)) alt = `${alt}. `
+    const ial = String(ialRaw || '')
+    const classes = [...ial.matchAll(/\.([\w-]+)/g)].map((x) => x[1])
+    const wm = ial.match(/width\s*=\s*"([^"]+)"|width\s*=\s*'([^']+)'/)
+    const hm = ial.match(/height\s*=\s*"([^"]+)"|height\s*=\s*'([^']+)'/)
+    const sm = ial.match(/style\s*=\s*"([^"]*)"|style\s*=\s*'([^']*)'/)
+    const styles = [
+      sm ? sm[1] || sm[2] : '',
+      wm ? `width:${wm[1] || wm[2]}` : '',
+      hm ? `height:${hm[1] || hm[2]}` : '',
+    ]
+      .filter(Boolean)
+      .join('; ')
+    const dims = !wm && !hm ? imageDimensionsFor(url, ctx, root) : null
+    const img =
+      `<img src="${escAttr(url)}" alt="${escAttr(alt)}"` +
+      `${classes.length ? ` class="${escAttr(classes.join(' '))}"` : ''}` +
+      `${dims ? ` width="${dims[0]}" height="${dims[1]}"` : ''}` +
+      `${styles ? ` style="${escAttr(styles)}"` : ''} loading="lazy">`
+    const caption = String(title).replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    return (
+      `${prefix}<figure id="figure-${num}" style="max-width: 90%;">${img}` +
+      `<a target="_blank" href="${escAttr(url)}" rel="noopener noreferrer"><small>Open image in new tab</small></a><br /><br />` +
+      `<figcaption><span class="figcaption-prefix"><strong>Figure ${num}</strong>:</span> ${caption}</figcaption></figure>`
+    )
+  })
+  const merged: string[] = []
+  for (const line of out) {
+    const ialm = line.match(/^\{:\s*\.([\w-]+)\}\s*$/)
+    const prev = merged[merged.length - 1]
+    if (ialm && prev && /<figure id="figure-\d+" style="max-width: 90%;">/.test(prev)) {
+      merged[merged.length - 1] = prev.replace('<figure ', `<figure class="${ialm[1]}" `)
+      continue
+    }
+    merged.push(line)
+  }
+  return merged.join('\n')
+}
+
 export function expandLiquid(
   text: string,
   ctx: Ctx,
@@ -563,6 +764,10 @@ export function expandLiquid(
     if (v !== undefined) ctx.vars[name] = v
     return ''
   })
+
+  // {% file_exists path %} -> "true"/"false" (before capture, so
+  // `{% capture hasfaq %}{% file_exists … %}` stores the boolean).
+  text = renderFileExistsTags(text, ctx, root)
 
   // {% capture x %}...{% endcapture %} — evaluate vars/ifs/filter
   // expressions inside the captured text right away, so stored values
@@ -654,6 +859,13 @@ export function expandLiquid(
   // {% icon name [aria=false] %} / {% icon_var var %}
   text = text.replace(ICON_TAG_RE, (_m, nameRaw, ariaFlag) => renderIconTag(String(nameRaw), ariaFlag, ctx, data))
 
+  // {% color_picker <color> %} (jekyll-color-picker.rb): a 12px
+  // swatch span. The argument is used RAW as the CSS color (the Ruby
+  // tag never renders it through Liquid), mirrored verbatim.
+  text = text.replace(/\{%-?\s*color_picker\s+([^%]+?)\s*-?%\}/g, (_m, c) => {
+    return `<span style='background-color:${String(c).trim()};border-radius:3px;border:1px solid #000;width:12px;height:12px;margin-right:5px;'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>`
+  })
+
   // {% tool [Name](id/version) %} / {% tool Name %}
   const renderToolSpan = (title: string, idRaw: string) => {
     const id = idRaw.replace(/[{}]/g, '')
@@ -726,7 +938,7 @@ export function expandLiquid(
   })
 
   // Remaining one-off tags: drop, keep surrounding text.
-  text = text.replace(/\{%-?\s*(file_exists|color_picker|dump_search_view|icon_var)[^%]*?-?%\}/g, '')
+  text = text.replace(/\{%-?\s*(dump_search_view|icon_var)[^%]*?-?%\}/g, '')
   text = text.replace(/\{%-?\s*[a-z_]+[^%]*?-?%\}/gi, '')
 
   // {{ var }} substitutions.
@@ -814,6 +1026,9 @@ export function expandLiquid(
     }
   }
 
+  // Bare-paragraph IAL boxes -> blockquote form for boxify().
+  text = synthesizeBareIalBoxes(text)
+
   // Kramdown boxes -> <GtnBox>.
   text = boxify(text)
   text = separateGtnBoxes(text)
@@ -832,6 +1047,11 @@ export function expandLiquid(
   // Bare-base dests (`[GTN]({{ site.baseurl }})`): exact-base strip so
   // VitePress does not render /training-material/training-material.html.
   text = text.replace(/(\]\(|href=")\/training-material(?=[)\s"'?#])/g, '$1/')
+
+  // Jekyll figurify: captioned standalone images -> <figure
+  // id="figure-N"> with figcaption (top-level pages only; the counter
+  // is per expandLiquid call, i.e. per page).
+  if (depth === 0) text = figurifyImages(text, ctx, root)
 
   // kramdown image width IAL -> plain HTML img (VitePress alpha's
   // Vue compiler chokes on {: width="40%"}). Parse dest/title apart

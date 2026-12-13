@@ -1496,18 +1496,35 @@ export function scanSite(root: string): GtnData {
   const allTutorials: TutorialLite[] = Object.values(data.tutorialsByTopic).flat()
   const allTags = new Set<string>()
   for (const t of allTutorials) for (const tag of t.tags || []) allTags.add(tag)
+  // list_all_tags also includes topic names, so e.g. tags/contributing/
+  // lists the contributing topic's materials (filter_by_tag fallback).
+  // News/pathway/standalone-faq tags get no page upstream (verified:
+  // old tags/event/, tags/cofest/, tags/ai/ all 404).
+  for (const name of Object.keys(data.topics)) allTags.add(name)
   for (const tag of allTags) {
     const name = `by_tag_${tag}`
+    // Topic-name tags inherit the real topic's title/summary (old
+    // tags/contributing/ titles as the contributing topic page).
+    const realTopic = data.topics[tag]
     data.topics[name] = {
       name,
-      title: tag,
-      summary: `Tutorials covering ${tag}`,
+      title: realTopic?.title || tag,
+      summary: realTopic?.summary || `Tutorials covering ${tag}`,
       type: 'use',
       tag_based: true,
       hidden: true,
       subtopics: [],
     }
-    data.tutorialsByTopic[name] = allTutorials.filter((t) => (t.tags || []).includes(tag))
+    // filter_by_tag: materials in the topic OR carrying the tag, by priority.
+    const inTopic = data.tutorialsByTopic[tag] || []
+    const merged = [
+      ...inTopic,
+      ...allTutorials.filter((t) => (t.tags || []).includes(tag) && !inTopic.includes(t)),
+    ]
+    data.tutorialsByTopic[name] = merged.sort(
+      (a, b) =>
+        (a.priority ?? 999) - (b.priority ?? 999) || a.title.localeCompare(b.title),
+    )
   }
   for (const topic of Object.values(data.topics)) {
     if (topic.tag_based && !topic.name.startsWith('by_tag_')) {

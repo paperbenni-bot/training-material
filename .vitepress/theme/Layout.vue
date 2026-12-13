@@ -9,6 +9,7 @@ import TutorialFooter from './components/TutorialFooter.vue'
 import ContributorGrid from './components/ContributorGrid.vue'
 import TopicCommunity from './components/TopicCommunity.vue'
 import TopicMaintainer from './components/TopicMaintainer.vue'
+import TopicLanding from './components/TopicLanding.vue'
 import EventHeader from './components/EventHeader.vue'
 import EventSections from './components/EventSections.vue'
 import FaqHeader from './components/FaqHeader.vue'
@@ -28,6 +29,7 @@ const isEvent = computed(() => gl.value.startsWith('event'))
 const isFaq = computed(() => gl.value === 'faq' || gl.value === 'faq-page')
 const isPathway = computed(() => gl.value === 'learning-pathway')
 const isNews = computed(() => gl.value === 'news')
+const isTopicEmbed = computed(() => gl.value === 'topic-embed')
 // Topic community / maintainer pages: rendered here from the
 // pages' gtn_layout (old layouts community / topic-maintainer)
 // with the frontmatter topic_name, mirroring the planned plugin
@@ -192,6 +194,9 @@ watch(
     </template>
     <template v-if="isMaintainer && !injectedDup.maintainer" #doc-before>
       <TopicMaintainer :topic-name="topicPageName" />
+    </template>
+    <template v-if="isTopicEmbed" #doc-before>
+      <TopicLanding :topic-name="topicPageName" />
     </template>
     <template v-if="isHallOfFame" #doc-before>
       <ContributorGrid />

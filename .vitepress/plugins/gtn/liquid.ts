@@ -171,10 +171,22 @@ export function evalCond(cond: string, ctx: Ctx): boolean | null {
         case '<=': return l <= r
       }
     }
-    const bare = lookup(a)
+    const bareExpr = a.trim()
+    // Liquid literals: only false/nil are falsy.
+    if (bareExpr === 'true') return true
+    if (bareExpr === 'false' || bareExpr === 'nil' || bareExpr === 'null') return false
+    const bare = lookup(bareExpr)
     if (bare === undefined) {
-      // unknown bare word: treat "empty"/missing checks conservatively
-      return null
+      // Jekyll/Liquid: an undefined variable is nil, and bare nil in a
+      // condition is falsy (`{% if include.x %}` with no x passed takes
+      // the else branch). Returning null here made every caller keep
+      // BOTH branches, leaking e.g. both arms of
+      // `**Continue**{% else %}**Import**`. Only a clean, parseable
+      // variable path gets nil semantics; anything else (operators
+      // like `contains`, modelled-poorly filters/pipes, bracket
+      // lookups like site.data[t]) stays null so callers keep their
+      // conservative both-branches fallback for those.
+      return /^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*|\[\d+\])*$/.test(bareExpr) ? false : null
     }
     return !(bare === '' || bare === false || bare === null)
   }

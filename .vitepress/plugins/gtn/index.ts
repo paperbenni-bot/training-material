@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { execSync, spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import type { Plugin } from 'vite'
 import { scanSite, parseFrontmatter, parseYamlTolerant, colourTagHex, onlyTopics } from '../../gtn-scan.ts'
 import { dedupeFrontmatter } from './liquid.ts'
@@ -194,6 +195,10 @@ function fixProseLinks(text: string, pageDir = '', absRefs?: Set<string>): strin
     .map((line, idx) => {
       if (mask.has(idx)) return line
       let l = line.replace(/(\]\(\s*)\/training-material\//g, '$1/')
+      // Deck slide anchors: authored slides.html#1 must stay #1 for
+      // remark's gotoSlide (heading-slug remapping rewrites digit
+      // fragments to #_1, which remark would land on slide 0).
+      l = l.replace(/(slides(?:_[A-Z]+)*\.html)#_(\d+)/g, '$1#$2')
       l = l.replace(/^(\s{0,3}\[[^\]]+\]:\s*)\/training-material\//, '$1/')
       l = l.replace(/\[([^\]]+)\]\[([^\]]+)\]/g, (m, linkText, ref) => {
         const anchored = refAnchor(ref)
@@ -293,6 +298,2893 @@ function prefixDeckBaseLinks(text: string): string {
     .replace(/(\]\()(\/(?!\/|training-material\/))/g, '$1/training-material/')
     .replace(/(\bhref=")(\/(?!\/|training-material\/))/g, '$1/training-material/')
     .replace(/(\bsrc=")(\/(?!\/|training-material\/))/g, '$1/training-material/')
+}
+
+/* =====================================================================
+ * Generated API / feeds / by-tool / shortlink / social / search files
+ * (mirrors _plugins/api.rb, _plugins/feeds.rb, _plugins/gtn/hooks.rb,
+ * _plugins/gtn/shortlinks.rb, _plugins/social.rb, bin/lunr-index.js).
+ * Everything in this section is pure filesystem -> Map<path, content>
+ * so the same builders serve the production bundle (generateBundle in
+ * the copy plugin) and the dev server middleware. Authored sources
+ * are only read, never written.
+ * ===================================================================== */
+const GTN_SITE = 'https://training.galaxyproject.org/training-material'
+const GTN_BASE = '/training-material'
+
+/** Inline Galaxy-proxy detection + TRS launch wiring for generated
+ *  workflow pages. Old Jekyll relied on the Galaxy parent window (same
+ *  origin via the /training-material/ proxy) adding the
+ *  `galaxy-proxy-active` body class and click handlers itself (the
+ *  GTN webhook script accesses the iframe's contentDocument directly;
+ *  see _plugins/gtn/shortlinks.rb-era tutorial-mode docs and
+ *  faqs/galaxy/tutorial_mode.md). There is no such detection in
+ *  assets/js/theme.js (only theme handling); this mirrors the parent
+ *  webhook's effects inside the page: unhide .show-when-* elements via
+ *  the body class, hide .hide-when-* ones, and wire [data-workflow]
+ *  clicks to the same-origin Galaxy router when reachable, else a
+ *  postMessage to the parent, else the my.galaxy.training TRS import
+ *  URL already used by the workflow dropdown. Proxy signals, in order:
+ *  explicit simulation params (?galaxy-proxy / ?galaxy-proxy-active),
+ *  the Galaxy webhook's ?utm_medium=proxy marker, a same-origin framed
+ *  parent that looks like Galaxy (#gtn-embed / window.Galaxy), a Galaxy
+ *  referrer while framed, or being framed under /training-material/ on
+ *  a non-GTN, non-local host (the Galaxy proxy serving path). */
+const PROXY_SCRIPT = `<script>(function(){try{
+var qs=new URLSearchParams(location.search);
+var framed=false;try{framed=window.self!==window.top}catch(e){framed=true}
+var parentGalaxy=false;
+try{if(window.parent&&window.parent!==window){var pd=window.parent.document;parentGalaxy=!!window.parent.Galaxy||!!(pd&&pd.querySelector&&pd.querySelector('#gtn-embed,#gtn-screen'))}}catch(e){}
+var refHost='';try{refHost=document.referrer?new URL(document.referrer).hostname:''}catch(e){}
+var proxyHost=location.hostname!=='training.galaxyproject.org'&&location.hostname!=='localhost'&&location.hostname!=='127.0.0.1'&&/\\/training-material\\//.test(location.pathname);
+var isProxy=qs.has('galaxy-proxy')||qs.has('galaxy-proxy-active')||qs.get('utm_medium')==='proxy'||(framed&&parentGalaxy)||(framed&&/galaxy/i.test(refHost))||(framed&&proxyHost);
+if(!isProxy)return;
+document.body.classList.add('galaxy-proxy-active');
+function launch(el){var trs=el.getAttribute('data-workflow');if(!trs)return;
+try{if(window.parent&&window.parent!==window&&window.parent.Galaxy&&window.parent.Galaxy.router){window.parent.Galaxy.router.push({path:'/workflows/trs_import?trs_url='+encodeURIComponent(trs)+'&run_form=true'});return}}catch(e){}
+try{if(window.parent&&window.parent!==window){window.parent.postMessage({type:'gtn:workflow',trs_url:trs,workflow:trs},'*');return}}catch(e){}
+window.open('https://my.galaxy.training/?path='+encodeURIComponent('/workflows/trs_import?run_form=true&trs_url='+trs),'_blank')}
+document.querySelectorAll('[data-workflow]').forEach(function(el){el.addEventListener('click',function(e){e.preventDefault();launch(el)});el.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();launch(el)}})});
+}catch(e){}})();</script>`
+
+const PROXY_CSS = `body.galaxy-proxy-active .show-when-galaxy-proxy-active{display:unset!important;cursor:pointer}
+body.galaxy-proxy-active .hide-when-galaxy-proxy-active{display:none!important}`
+
+function escXmlTop(s: any): string {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+function stripTagsTop(s: any): string {
+  return String(s ?? '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+function ymdOf(v: any): string {
+  if (v instanceof Date) return v.toISOString().slice(0, 10)
+  const m = String(v ?? '').match(/^(\d{4}-\d{2}-\d{2})/)
+  return m ? m[1] : ''
+}
+function normalizeYamlValue(v: any, key = ''): any {
+  if (v instanceof Date) {
+    const iso = v.toISOString().slice(0, 10)
+    return key === 'joined' ? iso.slice(0, 7) : iso
+  }
+  if (Array.isArray(v)) return v.map((x) => normalizeYamlValue(x, key))
+  if (v && typeof v === 'object') {
+    const out: Record<string, any> = {}
+    for (const [k, val] of Object.entries(v)) out[k] = normalizeYamlValue(val, k)
+    return out
+  }
+  return v
+}
+function loadYamlTop(root: string, rel: string): any {
+  try {
+    return normalizeYamlValue(parseYamlTolerant(fs.readFileSync(path.join(root, rel), 'utf8')))
+  } catch {
+    return null
+  }
+}
+function loadJsonTop(root: string, rel: string): any {
+  try {
+    return normalizeYamlValue(JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8')))
+  } catch {
+    return null
+  }
+}
+/** visitAndMarkdownify-lite (api.rb): markdown links/bold become HTML,
+ *  <p> wrappers stripped. Full kramdown rendering is not reproduced. */
+function mdLiteTop(v: any): any {
+  if (Array.isArray(v)) return v.map(mdLiteTop)
+  if (v && typeof v === 'object') {
+    const out: Record<string, any> = {}
+    for (const [k, val] of Object.entries(v)) out[k] = mdLiteTop(val)
+    return out
+  }
+  if (typeof v === 'string') {
+    return v
+      .replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/<\/?p>/g, '')
+      .trim()
+  }
+  return v
+}
+const genIdsOf = (v: any): string[] => {
+  if (!Array.isArray(v)) return v === undefined || v === null ? [] : [String(v)]
+  return v
+    .map((x: any) => String(typeof x === 'object' && x !== null ? x?.userid ?? x?.id ?? '' : x))
+    .filter(Boolean)
+}
+const authorsOfFm = (fm: Record<string, any>): string[] =>
+  'contributors' in fm ? genIdsOf(fm.contributors) : genIdsOf(fm.contributions?.authorship)
+const allContribIdsFm = (fm: Record<string, any>): string[] => {
+  if ('contributors' in fm) return genIdsOf(fm.contributors)
+  const out: string[] = []
+  for (const ids of Object.values<any>(fm.contributions || {}))
+    for (const id of genIdsOf(ids)) if (!out.includes(id)) out.push(id)
+  return out
+}
+const nonAuthorsOfFm = (fm: Record<string, any>): string[] => {
+  if ('contributors' in fm || !fm.contributions) return []
+  const out: string[] = []
+  for (const [role, ids] of Object.entries<any>(fm.contributions)) {
+    if (role === 'authorship' || role === 'funding') continue
+    for (const id of genIdsOf(ids)) if (!out.includes(id)) out.push(id)
+  }
+  return out
+}
+const contribCatsFm = (fm: Record<string, any>): string[] => {
+  if (fm.contributions) {
+    const out: string[] = []
+    for (const [role, ids] of Object.entries<any>(fm.contributions))
+      for (const id of genIdsOf(ids)) out.push(`contributions:${role}:${id}`)
+    return out
+  }
+  if ('contributors' in fm) return genIdsOf(fm.contributors).map((id) => `contributions:authorship:${id}`)
+  return []
+}
+const summaryOfFm = (fm: Record<string, any>, body: string): string => {
+  if (fm.description) return stripTagsTop(fm.description)
+  const first = String(body || '').split('\n').find((l) => l.trim()) || ''
+  return stripTagsTop(
+    first
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`>]/g, ''),
+  )
+}
+function walkGenFiles(
+  root: string,
+  relDir: string,
+  exts: string[],
+  acc: string[] = [],
+  skipSymlinks = false,
+): string[] {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(path.join(root, relDir), { withFileTypes: true })
+  } catch {
+    return acc
+  }
+  for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const rel = `${relDir}/${e.name}`
+    if (e.isDirectory()) walkGenFiles(root, rel, exts, acc, skipSymlinks)
+    else if (e.isFile() && exts.some((x) => e.name.endsWith(x))) {
+      if (skipSymlinks) {
+        try {
+          if (fs.lstatSync(path.join(root, rel)).isSymbolicLink()) continue
+        } catch {
+          continue
+        }
+      }
+      acc.push(rel)
+    }
+  }
+  return acc
+}
+
+/** git-pub/git-mod committed caches (metadata/git-*.txt), the same
+ *  files the workflow-page generator parses. pub = earliest add date
+ *  (cachePub.set overwrites newest-first, oldest wins); mod = newest
+ *  touch; modCount = lines per path (version counters). */
+function loadGitCachesTop(root: string) {
+  const pub = new Map<string, string>()
+  const mod = new Map<string, string>()
+  const modCount = new Map<string, number>()
+  const ymd = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10)
+  const newest = (prefix: string): string | null => {
+    try {
+      const f = fs
+        .readdirSync(path.join(root, 'metadata'))
+        .filter((n) => n.startsWith(prefix + '-') && n.endsWith('.txt'))
+        .sort()
+        .at(-1)
+      return f ? path.join(root, 'metadata', f) : null
+    } catch {
+      return null
+    }
+  }
+  try {
+    const f = newest('git-pub')
+    if (f) {
+      for (const block of fs.readFileSync(f, 'utf8').split('GTN_GTN:')) {
+        const lines = block.split('\n')
+        const unix = Number((lines.find((l) => /^\d+$/.test(l.trim())) || '').trim())
+        if (!unix) continue
+        for (const line of lines) {
+          const m = line.match(/^A\t(.+)$/)
+          if (m) pub.set(m[1].trim(), ymd(unix))
+        }
+      }
+    }
+  } catch {}
+  try {
+    const f = newest('git-mod')
+    if (f) {
+      let cur = 0
+      for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
+        const t = line.trim()
+        if (t.startsWith('GTN_GTN:')) cur = Number(t.slice(7)) || 0
+        else if (t) {
+          modCount.set(t, (modCount.get(t) || 0) + 1)
+          if (cur && !mod.has(t)) mod.set(t, ymd(cur))
+        }
+      }
+    }
+  } catch {}
+  return { pub, mod, modCount }
+}
+
+interface GenCtx {
+  root: string
+  data: any
+  contributorsRaw: Record<string, any>
+  grantsRaw: Record<string, any>
+  orgsRaw: Record<string, any>
+  mapContributor: (id: string) => Record<string, any>
+  nameOf: (id: string) => string
+  shortlinks: { id: Record<string, string>; name: Record<string, string> }
+  shortIdByUrl: Map<string, string>
+  gitCache: ReturnType<typeof loadGitCachesTop>
+  inventory: any
+  toolshedRevisions: any
+  toolcats: any
+  toolMeta: any
+  hubByKey: Map<string, string>
+  fmCache: Map<string, { fm: Record<string, any>; body: string }>
+}
+
+function makeGenCtx(root: string, data: any): GenCtx {
+  const contributorsRaw = loadYamlTop(root, 'CONTRIBUTORS.yaml') || {}
+  const grantsRaw = loadYamlTop(root, 'GRANTS.yaml') || {}
+  const orgsRaw = loadYamlTop(root, 'ORGANISATIONS.yaml') || {}
+  const shortlinksRaw = loadYamlTop(root, 'metadata/shortlinks.yaml') || {}
+  const shortlinks = {
+    id: shortlinksRaw.id || {},
+    name: shortlinksRaw.name || {},
+  }
+  const shortIdByUrl = new Map<string, string>()
+  for (const [id, target] of Object.entries<string>(shortlinks.id)) {
+    if (!shortIdByUrl.has(String(target))) shortIdByUrl.set(String(target), String(id))
+  }
+  const hubByKey = new Map<string, string>()
+  try {
+    const wh = loadYamlTop(root, 'metadata/workflowhub.yml') || {}
+    for (const [k, v] of Object.entries<any>(wh)) hubByKey.set(String(k), String(v))
+  } catch {}
+  const ctx: GenCtx = {
+    root,
+    data,
+    contributorsRaw,
+    grantsRaw,
+    orgsRaw,
+    shortlinks,
+    shortIdByUrl,
+    gitCache: loadGitCachesTop(root),
+    inventory: loadJsonTop(root, 'metadata/public-server-tools.json'),
+    toolshedRevisions: loadJsonTop(root, 'metadata/toolshed-revisions.json'),
+    toolcats: loadYamlTop(root, 'metadata/toolcats.yml') || loadJsonTop(root, 'metadata/toolcats.json'),
+    toolMeta: loadJsonTop(root, 'metadata/tool-meta.json'),
+    hubByKey,
+    fmCache: new Map(),
+    mapContributor: () => ({}),
+    nameOf: (id: string) => id,
+  }
+  // mapContributor (api.rb L55-64): type by fetch priority
+  // contributor > organisation > grant; unknown ids fall back to a
+  // contributor-shaped stub instead of Ruby's nil-merge crash.
+  ctx.mapContributor = (idRaw: string) => {
+    const id = String(idRaw)
+    let type = 'contributor'
+    let raw: any = null
+    if (Object.prototype.hasOwnProperty.call(ctx.contributorsRaw, id)) {
+      type = 'contributor'
+      raw = ctx.contributorsRaw[id]
+    } else if (Object.prototype.hasOwnProperty.call(ctx.orgsRaw, id)) {
+      type = 'organisation'
+      raw = ctx.orgsRaw[id]
+    } else if (Object.prototype.hasOwnProperty.call(ctx.grantsRaw, id)) {
+      type = 'grant'
+      raw = ctx.grantsRaw[id]
+    } else if (ctx.data.contributors?.[id]) {
+      raw = { name: ctx.data.contributors[id].name, orcid: ctx.data.contributors[id].orcid }
+    } else {
+      raw = { name: id }
+    }
+    return {
+      ...mdLiteTop(normalizeYamlValue(raw || {})),
+      id,
+      url: `${GTN_SITE}/api/${type}s/${id}.json`,
+      page: `${GTN_SITE}/hall-of-fame/${id}/`,
+    }
+  }
+  ctx.nameOf = (id: string) => {
+    const key = ctx.data.contributors?.[id] ? id : undefined
+    if (key) return String(ctx.data.contributors[key].name || key)
+    const mapped = ctx.mapContributor(id)
+    return String(mapped.name || id)
+  }
+  return ctx
+}
+function readFmGen(ctx: GenCtx, rel: string): { fm: Record<string, any>; body: string } {
+  if (!ctx.fmCache.has(rel)) {
+    try {
+      const parsed = parseFrontmatter(
+        dedupeFrontmatter(fs.readFileSync(path.join(ctx.root, rel), 'utf8')),
+      )
+      ctx.fmCache.set(rel, { fm: normalizeYamlValue(parsed.fm) || {}, body: parsed.body })
+    } catch {
+      ctx.fmCache.set(rel, { fm: {}, body: '' })
+    }
+  }
+  return ctx.fmCache.get(rel)!
+}
+const pubOfGen = (ctx: GenCtx, rel: string): string =>
+  ctx.gitCache.pub.get(rel) || ctx.data.gitDates?.[rel]?.pub || ''
+const modOfGen = (ctx: GenCtx, rel: string): string =>
+  ctx.gitCache.mod.get(rel) || ctx.data.gitDates?.[rel]?.mod || ''
+const epochOfYmd = (ymd: string): number => {
+  const t = Date.parse(`${ymd}T00:00:00Z`)
+  return Number.isFinite(t) ? Math.floor(t / 1000) : 0
+}
+const rfc3339Gen = (ymd: string): string => `${ymd}T00:00:00+00:00`
+const spaceDateGen = (ymd: string): string => `${ymd} 00:00:00 +0000`
+const MONTHS_GEN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const MONTHS_LONG_GEN = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+const fmtLongGen = (ymd: string): string => {
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  return m ? `${Number(m[3])} ${MONTHS_LONG_GEN[Number(m[2]) - 1]} ${m[1]}` : ymd
+}
+const fmtDayGen = (ymd: string): string => {
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  return m ? `${MONTHS_GEN[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}` : ymd
+}
+const slugifyGen = (s: string): string =>
+  s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+
+function minimalShellTop(title: string, body: string, extraScripts = '', opts?: { path?: string; description?: string; image?: string }): string {
+  const headMeta = opts?.path
+    ? `<link rel="canonical" href="${escXmlTop(GTN_SITE + opts.path)}">
+<meta property="og:site_name" content="Galaxy Training Network">
+<meta property="og:title" content="${escXmlTop(title)}">
+${opts.description ? `<meta property="og:description" content="${escXmlTop(opts.description)}">\n` : ''}<meta property="og:image" content="${escXmlTop(opts.image || `${GTN_SITE}/assets/images/GTNLogo1000.png`)}">
+`
+    : ''
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<title>${escXmlTop(title)}</title>
+${headMeta}<link rel="shortcut icon" href="/training-material/assets/images/GTN-60px.png" type="image/x-icon">
+<link rel="stylesheet" href="/training-material/assets/css/bootstrap.min.css">
+<link rel="stylesheet" href="/training-material/assets/css/vars.gen.css">
+<link rel="stylesheet" href="/training-material/assets/css/themes.gen.css">
+<link rel="stylesheet" href="/training-material/assets/fontawesome/css/all.min.css">
+<style>
+body{background:var(--background-color,#fff);color:var(--text-color,#212529)}
+img{max-width:100%}
+.contributor-badge-inline img{width:36px;height:36px;border-radius:50%;vertical-align:middle}
+.show-when-galaxy-proxy-active{display:none!important}
+${PROXY_CSS}
+</style>
+</head>
+<body>
+<div class="container" style="padding-top:1.5rem;padding-bottom:3rem">
+${body}
+</div>
+${extraScripts}</body>
+</html>
+`
+}
+
+function extractWorkflowToolsGen(wf: any, out: Set<string>): void {
+  if (!wf || typeof wf !== 'object') return
+  for (const step of Object.values<any>(wf.steps || {})) {
+    if (!step || typeof step !== 'object') continue
+    if (step.type === 'tool' && step.tool_id) out.add(String(step.tool_id))
+    else if (step.type === 'subworkflow' && step.subworkflow) extractWorkflowToolsGen(step.subworkflow, out)
+  }
+}
+function workflowInfoGen(ctx: GenCtx, rel: string): any {
+  let wf: any = null
+  try {
+    wf = JSON.parse(fs.readFileSync(path.join(ctx.root, rel), 'utf8'))
+  } catch {
+    return null
+  }
+  const dirRel = rel.slice(0, rel.lastIndexOf('/'))
+  const base = rel.slice(rel.lastIndexOf('/') + 1).replace(/\.ga$/, '')
+  const toolSet = new Set<string>()
+  extractWorkflowToolsGen(wf, toolSet)
+  const steps: any[] = Object.values(wf.steps || {})
+  let tests = false
+  let testFiles: string[] = []
+  try {
+    const rx = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\..+\\.json$`)
+    for (const f of fs.readdirSync(path.join(ctx.root, dirRel))) {
+      if (f.startsWith(`${base}-test`)) tests = true
+      if (rx.test(f)) testFiles.push(f)
+    }
+  } catch {}
+  return {
+    wf,
+    base,
+    dirRel,
+    rel,
+    title: String(wf.name || base),
+    tests,
+    testFiles: testFiles.sort(),
+    report: !!wf.report,
+    comments: Array.isArray(wf.comments) && wf.comments.length > 0,
+    subworkflows: steps.some((s: any) => s?.type === 'subworkflow'),
+    parameters: steps.some((s: any) => s?.type === 'parameter_input'),
+    tools: [...toolSet].sort(),
+    inputs: steps.filter((s: any) =>
+      ['data_input', 'data_collection_input', 'parameter_input'].includes(s?.type),
+    ),
+    outputs: steps.filter((s: any) => Array.isArray(s?.workflow_outputs) && s.workflow_outputs.length > 0),
+    license: wf.license ? String(wf.license) : null,
+    annotation: wf.annotation ? String(wf.annotation) : null,
+    tags: Array.isArray(wf.tags) ? wf.tags.map(String) : null,
+    creators: Array.isArray(wf.creator) ? wf.creator : [],
+  }
+}
+const shortToolGen = (tool: string): string => {
+  const parts = tool.split('/')
+  return parts.length > 5 ? `${parts[2]}/${parts[3]}/${parts[4]}` : tool
+}
+const toolVersionGen = (tool: string): string => {
+  const parts = tool.split('/')
+  return parts.length > 5 ? parts[parts.length - 1] : tool
+}
+function fixVersionGen(version: string): string {
+  return String(version)
+    .replace(/_beta\+galaxy/g, '+galaxy')
+    .replace(/^([0-9]+)_([0-9]+)_([0-9]+)\+galaxy(.+)/, '$1.$2.$3galaxy$4')
+    .replace(/^([0-9]+)\+galaxy(.+)/, '$1.0.0galaxy$2')
+    .replace(/^([0-9.]+)_([0-9]+)/, '$1galaxy$2')
+    .replace(/_rc(.*)galaxy/, 'rc$1galaxy')
+    .replace(/\+/g, '')
+    .replace(/^v/, '')
+}
+function cmpVersionGen(a: string, b: string): number {
+  const pa = fixVersionGen(a).split(/[^a-zA-Z0-9]+/).filter(Boolean)
+  const pb = fixVersionGen(b).split(/[^a-zA-Z0-9]+/).filter(Boolean)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? ''
+    const y = pb[i] ?? ''
+    const nx = /^\d+$/.test(x) ? Number(x) : NaN
+    const ny = /^\d+$/.test(y) ? Number(y) : NaN
+    if (Number.isFinite(nx) && Number.isFinite(ny)) {
+      if (nx !== ny) return nx - ny
+    } else if (x !== y) return x < y ? -1 : 1
+  }
+  return 0
+}
+function serversRawGen(ctx: GenCtx): any[] | null {
+  const inv = ctx.inventory
+  if (!inv) return null
+  if (Array.isArray(inv.servers)) return inv.servers
+  if (inv.servers && typeof inv.servers === 'object')
+    return Object.entries(inv.servers)
+      .sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([, v]) => v)
+  return null
+}
+const USEGALAXY_URLS = new Set(
+  ['https://usegalaxy.eu', 'https://usegalaxy.org', 'https://usegalaxy.org.au', 'https://usegalaxy.fr', 'https://usegalaxy.ca'].map(
+    (u) => u.toLowerCase().replace(/\/$/, ''),
+  ),
+)
+function calcSupportedGen(ctx: GenCtx, toolList: string[]): any {
+  const fallback = () =>
+    (ctx.data.serversFull || []).map((s: any) => ({
+      name: s.name,
+      url: s.url,
+      id: s.id,
+      human: s.human,
+      usegalaxy: true,
+    }))
+  const servers = serversRawGen(ctx)
+  const tools = ctx.inventory?.tools
+  if (!servers?.length || !tools || typeof tools !== 'object' || !toolList.length) {
+    return { exact: [], inexact: fallback() }
+  }
+  const norm = (u: string) => u.toLowerCase().replace(/\/$/, '')
+  const lite = (s: any) => ({
+    url: String(s?.url || ''),
+    name: String(s?.name || ''),
+    usegalaxy: USEGALAXY_URLS.has(norm(String(s?.url || ''))),
+  })
+  const unionVers = (vers: any): number[] => {
+    const set = new Set<number>()
+    if (vers && typeof vers === 'object')
+      for (const v of Object.values<any>(vers))
+        if (Array.isArray(v)) for (const i of v) if (Number.isFinite(Number(i))) set.add(Number(i))
+    return [...set]
+  }
+  const exactBy = new Map<string, number[]>()
+  const inexactBy = new Map<string, number[]>()
+  for (const tool of toolList) {
+    const parts = tool.split('/')
+    if (parts.length > 5) {
+      const toolId = parts.slice(0, 5).join('/')
+      const version = parts.slice(5).join('/')
+      const vers = tools[toolId]
+      if (vers && typeof vers === 'object') {
+        if (Array.isArray(vers[version]))
+          exactBy.set(tool, vers[version].filter((i: any) => Number.isFinite(Number(i))).map(Number))
+        inexactBy.set(tool, unionVers(vers))
+      }
+    } else if (tools[tool] && typeof tools[tool] === 'object') {
+      const union = unionVers(tools[tool])
+      exactBy.set(tool, union)
+      inexactBy.set(tool, union)
+    }
+  }
+  const allIdx = servers.map((_: any, i: number) => i)
+  const exactSupport = allIdx.filter((i) => toolList.every((t) => (exactBy.get(t) || []).includes(i)))
+  const inexactSupport = allIdx.filter(
+    (i) =>
+      toolList.every((t) => [...(exactBy.get(t) || []), ...(inexactBy.get(t) || [])].includes(i)) &&
+      !exactSupport.includes(i),
+  )
+  return {
+    exact: exactSupport.map((i) => lite(servers[i])),
+    inexact: inexactSupport.map((i) => lite(servers[i])),
+  }
+}
+function calcMatrixGen(ctx: GenCtx, toolList: string[]): any {
+  const servers = serversRawGen(ctx)
+  const tools = ctx.inventory?.tools
+  if (!servers?.length || !tools || typeof tools !== 'object') return { servers: [], tools: [] }
+  const outTools: any[] = []
+  for (const tool of toolList) {
+    const parts = tool.split('/')
+    let toolId: string
+    let version: string
+    if (parts.length > 5) {
+      toolId = parts.slice(0, 5).join('/')
+      version = parts.slice(5).join('/')
+    } else {
+      toolId = tool
+      version = 'local'
+    }
+    const perServer: any[] = []
+    servers.forEach((server: any, sIndex: number) => {
+      let res: any
+      if (!tools[toolId]) res = { state: 'missing' }
+      else if (Array.isArray(tools[toolId][version]) && tools[toolId][version].includes(sIndex))
+        res = { state: 'exact', version }
+      else {
+        const vers = Object.keys(tools[toolId]).filter((k) =>
+          Array.isArray(tools[toolId][k]) ? tools[toolId][k].includes(sIndex) : false,
+        )
+        if (vers.length === 1 && vers[0] === '_') res = { state: 'local' }
+        else if (!vers.length) res = { state: 'missing' }
+        else res = { state: 'inexact', versions: vers }
+      }
+      res.server = server?.url
+      perServer.push(res)
+    })
+    outTools.push({ id: tool, version, servers: perServer })
+  }
+  return { servers: ctx.inventory.servers, tools: outTools }
+}
+function adminInstallGen(ctx: GenCtx, toolList: string[], topicHuman: string): any {
+  const entries: any[] = []
+  // Deviations when metadata/toolshed-revisions.json is absent (the
+  // usual plain-checkout case; CI fetches it via `make annotate`):
+  // revisions are derived from the toolshed-path version segment,
+  // exactly as TutorialFooter.vue derives its Ephemeris YAML, and
+  // tool_panel_section_label falls back to the topic title (no
+  // toolcats data). When the revisions file is present the Ruby
+  // Gtn::Toolshed.format_admin_install logic is followed verbatim.
+  for (const tool of toolList) {
+    const info = ctx.toolshedRevisions?.[tool]
+    if (Array.isArray(info) && info.length >= 3) {
+      entries.push({
+        name: String(info[1]),
+        owner: String(info[0]),
+        revisions: String(info[2]),
+        tool_panel_section_label: String(ctx.toolcats?.[`${info[0]}/${info[1]}`] || topicHuman),
+        tool_shed_url: 'https://toolshed.g2.bx.psu.edu/',
+      })
+    } else {
+      const m = String(tool).match(/\/repos\/([^/]+)\/[^/]+\/([^/]+)\/(.+)$/)
+      if (m)
+        entries.push({
+          name: m[2],
+          owner: m[1],
+          revisions: m[3],
+          tool_panel_section_label: topicHuman,
+          tool_shed_url: 'https://toolshed.g2.bx.psu.edu/',
+        })
+    }
+  }
+  return {
+    install_tool_dependencies: true,
+    install_repository_dependencies: true,
+    install_resolver_dependencies: true,
+    tools: entries,
+  }
+}
+function yamlScalarGen(v: any): string {
+  const s = String(v ?? '')
+  if (s === '') return '""'
+  if (/:(?:\s|$)|[#\n\r\t]|^\s|\s$|^[-?:,\[\]{}#&*!|>'"%@`]/.test(s)) return JSON.stringify(s)
+  return s
+}
+function adminInstallYamlGen(ai: any): string {
+  if (!ai || !Object.keys(ai).length) return '{}\n'
+  const lines = [
+    '---',
+    `install_tool_dependencies: ${ai.install_tool_dependencies ? 'true' : 'false'}`,
+    `install_repository_dependencies: ${ai.install_repository_dependencies ? 'true' : 'false'}`,
+    `install_resolver_dependencies: ${ai.install_resolver_dependencies ? 'true' : 'false'}`,
+  ]
+  if (!ai.tools?.length) {
+    lines.push('tools: []')
+  } else {
+    lines.push('tools:')
+    for (const t of ai.tools) {
+      lines.push(`- name: ${yamlScalarGen(t.name)}`)
+      lines.push(`  owner: ${yamlScalarGen(t.owner)}`)
+      lines.push(`  revisions: ${yamlScalarGen(t.revisions)}`)
+      lines.push(`  tool_panel_section_label: ${yamlScalarGen(t.tool_panel_section_label)}`)
+      lines.push(`  tool_shed_url: ${yamlScalarGen(t.tool_shed_url)}`)
+    }
+  }
+  return lines.join('\n') + '\n'
+}
+
+interface GenMaterial {
+  topic: string
+  slug: string
+  dirRel: string
+  handsOn: boolean
+  slides: boolean
+  tutFm: Record<string, any>
+  sliFm: Record<string, any>
+  tutBody: string
+  sliBody: string
+  chosenFm: Record<string, any>
+  url: string
+  tools: string[]
+  workflowApis: any[]
+  workflowInfos: { file: string; info: any; api: any }[]
+  pub: string
+  mod: string
+  version: number
+  api: Record<string, any>
+  priority: number
+  draft: boolean
+  title: string
+  topicTitle: string
+}
+
+function buildMaterialsGen(ctx: GenCtx): { byTopic: Map<string, GenMaterial[]>; all: GenMaterial[] } {
+  const byTopic = new Map<string, GenMaterial[]>()
+  const root = ctx.root
+  const realTopics = Object.keys(ctx.data.topics || {})
+    .filter(
+      (t) =>
+        !ctx.data.topics[t]?.tag_based &&
+        !t.startsWith('by_tag_') &&
+        (ctx.data.tutorialsByTopic?.[t]?.length ||
+          fs.existsSync(path.join(root, 'topics', t, 'tutorials'))),
+    )
+    .sort()
+  for (const topic of realTopics) {
+    const topicTitle = String(ctx.data.topics[topic]?.title || topic)
+    const topicType = String(ctx.data.topics[topic]?.type || '')
+    const lites: any[] = [...((ctx.data.tutorialsByTopic || {})[topic] || [])]
+    const seen = new Set(lites.map((l: any) => l.slug))
+    // Draft materials (absent from the scan listing) are included by
+    // Ruby's list_all_materials/topic_filter without draft rejection.
+    let dirSlugs: string[] = []
+    try {
+      dirSlugs = fs.readdirSync(path.join(root, 'topics', topic, 'tutorials')).sort()
+    } catch {}
+    for (const slug of dirSlugs) {
+      if (seen.has(slug)) continue
+      const dirRel = `topics/${topic}/tutorials/${slug}`
+      const hasTut = fs.existsSync(path.join(root, dirRel, 'tutorial.md'))
+      const hasSli = fs.existsSync(path.join(root, dirRel, 'slides.html'))
+      if (!hasTut && !hasSli) continue
+      const fm = readFmGen(ctx, hasTut ? `${dirRel}/tutorial.md` : `${dirRel}/slides.html`).fm
+      lites.push({
+        slug,
+        topic,
+        title: String(fm.title || slug),
+        handsOn: hasTut,
+        slides: hasSli,
+        link: hasTut
+          ? `/topics/${topic}/tutorials/${slug}/tutorial.html`
+          : `/topics/${topic}/tutorials/${slug}/slides.html`,
+      })
+    }
+    const mats: GenMaterial[] = []
+    for (const lite of lites) {
+      const slug = String(lite.slug)
+      const dirRel = `topics/${topic}/tutorials/${slug}`
+      const tutRel = `${dirRel}/tutorial.md`
+      const sliRel = `${dirRel}/slides.html`
+      const hasTut = fs.existsSync(path.join(root, tutRel))
+      const hasSli = fs.existsSync(path.join(root, sliRel))
+      if (!hasTut && !hasSli) continue
+      const tut = hasTut ? readFmGen(ctx, tutRel) : null
+      const sli = hasSli ? readFmGen(ctx, sliRel) : null
+      const tutFm = tut?.fm || {}
+      const sliFm = sli?.fm || {}
+      const chosenFm = tut?.fm || sli?.fm || {}
+      const chosenBody = tut?.body || sli?.body || ''
+      const url = hasTut
+        ? `/topics/${topic}/tutorials/${slug}/tutorial.html`
+        : `/topics/${topic}/tutorials/${slug}/slides.html`
+      // tools: Ruby scans only the {% tool [Name](id) %} bracket form
+      // on the chosen (hands-on preferred) page, plus workflow tools.
+      const toolSet = new Set<string>()
+      if (hasTut) {
+        for (const m of chosenBody.matchAll(/\{% tool \[[^\]]*\]\(([^)]*)\)\s*%\}/g)) {
+          const id = m[1].trim()
+          if (id) toolSet.add(id)
+        }
+      }
+      const workflowApis: any[] = []
+      const workflowInfos: { file: string; info: any; api: any }[] = []
+      let wfFiles: string[] = []
+      try {
+        wfFiles = fs
+          .readdirSync(path.join(root, dirRel, 'workflows'))
+          .filter((f) => f.endsWith('.ga'))
+          .sort()
+      } catch {}
+      for (const file of wfFiles) {
+        const rel = `${dirRel}/workflows/${file}`
+        const info = workflowInfoGen(ctx, rel)
+        if (!info) continue
+        for (const t of info.tools) toolSet.add(t)
+        const wfid = `${topic}-${slug}`
+        const wfname = info.base.toLowerCase().replace(/[^a-z0-9]/g, '-')
+        let testResults: any = null
+        if (info.testFiles?.length) {
+          testResults = {}
+          const code =
+            (info.testFiles[0].match(/\.(..)\.json$/) || [])[1] || ''
+          for (const tf of info.testFiles) {
+            try {
+              testResults[code] = JSON.parse(
+                fs.readFileSync(path.join(root, dirRel, 'workflows', tf), 'utf8'),
+              )
+            } catch {}
+          }
+          if (!Object.keys(testResults).length) testResults = null
+        }
+        let mtime: string | null = null
+        try {
+          mtime = fs.statSync(path.join(root, rel)).mtime.toISOString()
+        } catch {}
+        const apiWf: any = {
+          workflow: file,
+          tests: info.tests,
+          url: `${GTN_SITE}/${rel}`,
+          url_html: `${GTN_SITE}/${rel.replace(/\.ga$/, '.html')}`,
+          path: rel,
+          wfid,
+          wfname,
+          trs_endpoint: `${GTN_SITE}/api/ga4gh/trs/v2/tools/${wfid}/versions/${wfname}`,
+          license: info.license,
+          parent_id: `${topic}/${slug}`,
+          topic_id: topic,
+          tutorial_id: slug,
+          creators: info.creators,
+          name: info.wf?.name ?? null,
+          title: info.wf?.name ?? null,
+          version: ctx.gitCache.modCount.get(rel) || 0,
+          description: info.annotation,
+          tags: info.tags,
+          features: {
+            report: info.wf?.report ?? null,
+            subworkflows: info.subworkflows,
+            comments: info.comments,
+            parameters: info.parameters,
+          },
+          workflowhub_id: ctx.hubByKey.get(`${topic}/${slug}/${wfname}`) || null,
+          test_results: testResults,
+          modified: mtime,
+          workflow_tools: info.tools,
+          inputs: info.inputs,
+          outputs: info.outputs,
+          // mermaid / graph_dot / history omitted: graph_dot needs
+          // Graphviz (unavailable here, same deviation as the RO-Crate
+          // graph.png); the workflow HTML pages carry the mermaid graph.
+        }
+        workflowApis.push(apiWf)
+        workflowInfos.push({ file, info, api: apiWf })
+      }
+      const tools = [...toolSet].sort()
+      // dates + version over all collated resources (main + variants)
+      const resourceRels: string[] = []
+      if (hasTut) resourceRels.push(tutRel)
+      if (hasSli) resourceRels.push(sliRel)
+      try {
+        for (const f of fs.readdirSync(path.join(root, dirRel))) {
+          if (/^tutorial(_[A-Z_]+)?\.md$/.test(f) && !resourceRels.includes(`${dirRel}/${f}`))
+            resourceRels.push(`${dirRel}/${f}`)
+          else if (/^slides(_[A-Z]+)*\.html$/.test(f) && !resourceRels.includes(`${dirRel}/${f}`))
+            resourceRels.push(`${dirRel}/${f}`)
+        }
+      } catch {}
+      const pubs = resourceRels.map((r) => pubOfGen(ctx, r)).filter(Boolean)
+      const mods = resourceRels.map((r) => modOfGen(ctx, r)).filter(Boolean)
+      const pub = pubs.length ? [...pubs].sort()[0] : ''
+      const mod = mods.length ? [...mods].sort().at(-1)! : ''
+      const version = Math.max(0, ...resourceRels.map((r) => ctx.gitCache.modCount.get(r) || 0))
+      let symlink: any = null
+      try {
+        symlink = fs.lstatSync(path.join(ctx.root, dirRel)).isSymbolicLink() ? true : null
+      } catch {}
+      let toursBool = false
+      try {
+        toursBool = fs.readdirSync(path.join(root, dirRel, 'tours')).length > 0
+      } catch {}
+      let quiz: any = undefined
+      try {
+        const qfiles = fs
+          .readdirSync(path.join(root, dirRel, 'quiz'))
+          .filter((f) => /\.(yml|yaml)$/.test(f))
+          .sort()
+        if (qfiles.length) {
+          quiz = qfiles.map((q) => {
+            const qd = loadYamlTop(root, `${dirRel}/quiz/${q}`) || {}
+            qd.id = q
+            qd.path = `${dirRel}/quiz/${q}`
+            return qd
+          })
+        }
+      } catch {}
+      const shortId =
+        ctx.shortIdByUrl.get(url) || (chosenFm.short_id ? String(chosenFm.short_id) : null)
+      const jsReq = {
+        mathjax: /\$\$|\\\(/.test(chosenBody) ? true : null,
+        mermaid: /```mermaid|pre class="mermaid"/.test(chosenBody) ? true : false,
+      }
+      const isUseTopic = topicType === 'use' || topicType === 'basics'
+      let supported: any = []
+      let matrix: any = []
+      if (isUseTopic) {
+        const relKey = hasTut ? tutRel : sliRel
+        const scanSup = (ctx.data.supportedServersByPath || {})[relKey]
+        supported = scanSup
+          ? { exact: scanSup.exact, inexact: scanSup.inexact }
+          : calcSupportedGen(ctx, tools)
+        matrix = calcMatrixGen(ctx, tools)
+      }
+      const videoVal: any = hasSli ? (sliFm.video ?? false) : false
+      const obj: Record<string, any> = { ...normalizeYamlValue({ ...chosenFm }) }
+      obj.js_requirements = jsReq
+      obj.short_id = shortId
+      obj.symlink = symlink
+      obj.url = url
+      obj.topic_name = topic
+      obj.tutorial_name = slug
+      obj.dir = dirRel
+      obj.id = `${topic}/${slug}`
+      if (!('hands_on' in obj)) obj.hands_on = hasTut
+      if (!('slides' in obj)) obj.slides = hasSli
+      obj.mod_date = spaceDateGen(mod)
+      obj.pub_date = spaceDateGen(pub)
+      obj.version = version
+      if (quiz) obj.quiz = quiz
+      if (workflowApis.length) obj.workflows = workflowApis
+      obj.api = `${GTN_SITE}/api/topics/${topic}/tutorials/${slug}/tutorial.json`
+      obj.tools = tools
+      obj.supported_servers = supported
+      obj.supported_servers_matrix = matrix
+      obj.topic_name_human = topicTitle
+      const ai = adminInstallGen(ctx, tools, topicTitle)
+      obj.admin_install = ai
+      obj.admin_install_yaml = adminInstallYamlGen(ai)
+      obj.tours = toursBool
+      obj.video = videoVal === true || videoVal === 'true' ? true : videoVal === false ? false : videoVal
+      obj.slides_recordings = hasSli && sliFm.recordings !== undefined ? normalizeYamlValue(sliFm.recordings) : false
+      obj.translations = {
+        tutorial: tutFm.translations ?? [],
+        slides: sliFm.translations ?? [],
+        video: obj.video === true,
+      }
+      obj.license = chosenFm.license ? String(chosenFm.license) : 'CC-BY-4.0'
+      obj.type = 'tutorial'
+      const draft = chosenFm.draft === true || chosenFm.draft === 'true'
+      if (draft) {
+        if (!Array.isArray(obj.tags)) obj.tags = []
+        if (!obj.tags.includes('work-in-progress')) obj.tags = [...obj.tags, 'work-in-progress']
+      }
+      mats.push({
+        topic,
+        slug,
+        dirRel,
+        handsOn: hasTut,
+        slides: hasSli,
+        tutFm,
+        sliFm,
+        tutBody: tut?.body || '',
+        sliBody: sli?.body || '',
+        chosenFm,
+        url,
+        tools,
+        workflowApis,
+        workflowInfos,
+        pub,
+        mod,
+        version,
+        api: obj,
+        priority: typeof chosenFm.priority === 'number' ? chosenFm.priority : 999,
+        draft,
+        title: stripTagsTop(chosenFm.title || lite.title || slug),
+        topicTitle,
+      })
+    }
+    mats.sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug))
+    byTopic.set(topic, mats)
+  }
+  return { byTopic, all: [...byTopic.values()].flat() }
+}
+
+/** list_materials_by_tool (jekyll-topic-filter.rb L1246-1274) */
+function buildTopToolsGen(ctx: GenCtx, materials: GenMaterial[]): Record<string, any> {
+  void ctx
+  const map = new Map<string, { tool_id: [string, string][]; tutorials: [string, string, string, string][] }>()
+  for (const m of materials) {
+    for (const tool of m.tools) {
+      const sid = shortToolGen(tool)
+      if (!map.has(sid)) map.set(sid, { tool_id: [], tutorials: [] })
+      const e = map.get(sid)!
+      e.tool_id.push([tool, toolVersionGen(tool)])
+      e.tutorials.push([m.api.id, m.title, m.topicTitle, m.url])
+    }
+  }
+  const entries = [...map.entries()].map(([k, v]) => {
+    const tool_id = [...new Map(v.tool_id.map((x) => [x.join('\0'), x])).values()].sort(
+      (a, b) => cmpVersionGen(a[1], b[1]) || a[0].localeCompare(b[0]),
+    )
+    tool_id.reverse()
+    const tutorials = [...new Map(v.tutorials.map((x) => [x.join('\0'), x])).values()].sort((a, b) =>
+      a.join('\0') < b.join('\0') ? -1 : 1,
+    )
+    return [k, { tool_id, tutorials }] as const
+  })
+  entries.sort((a, b) => b[1].tutorials.length - a[1].tutorials.length)
+  return Object.fromEntries(entries)
+}
+
+function parseCsvGen(text: string): Record<string, string>[] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let field = ''
+  let inQ = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inQ) {
+      if (c === '"') {
+        if (text[i + 1] === '"') {
+          field += '"'
+          i++
+        } else inQ = false
+      } else field += c
+    } else if (c === '"') inQ = true
+    else if (c === ',') {
+      row.push(field)
+      field = ''
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++
+      row.push(field)
+      field = ''
+      rows.push(row)
+      row = []
+    } else field += c
+  }
+  if (field.length || row.length) {
+    row.push(field)
+    rows.push(row)
+  }
+  const clean = rows.filter((r) => r.length > 1 || (r[0] || '').trim() !== '')
+  if (!clean.length) return []
+  const head = clean[0]
+  return clean.slice(1).map((r) => {
+    const o: Record<string, string> = {}
+    head.forEach((h, i) => (o[h] = r[i] ?? ''))
+    return o
+  })
+}
+const MONTHS_FULL_Y = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+function toStarsGen(rating: any): string {
+  const n = Number(rating)
+  if (!Number.isFinite(n) || n < 1)
+    return '<span class="sr-only">0 stars</span><i class="far fa-star" aria-hidden="true"></i>'
+  return `<span class="sr-only">#{rating} stars</span>`.replace(
+    '#{rating}',
+    String(n),
+  ) + '<i class="fa fa-star" aria-hidden="true"></i>'.repeat(Math.floor(n))
+}
+
+type GenFileMap = Map<string, { content: string | Buffer; contentType: string }>
+function setGenFile(map: GenFileMap, path: string, content: string | Buffer) {
+  let contentType = 'application/octet-stream'
+  if (path.endsWith('.json')) contentType = 'application/json'
+  else if (path.endsWith('.xml') || path.endsWith('.opml')) contentType = 'application/xml'
+  else if (path.endsWith('.html')) contentType = 'text/html; charset=utf-8'
+  else if (path.endsWith('.svg')) contentType = 'image/svg+xml'
+  else if (path === 'api/metrics' || path.endsWith('.csv') || path.endsWith('.yaml') || path.endsWith('.bib'))
+    contentType = 'text/plain; charset=utf-8'
+  map.set(path, { content, contentType })
+}
+
+function buildApiFilesGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen>, topTools: Record<string, any>): GenFileMap {
+  const map: GenFileMap = new Map()
+  const { root } = ctx
+  const pretty = (v: any) => JSON.stringify(v, null, 2) + '\n'
+  const compact = (v: any) => JSON.stringify(v) + '\n'
+  // --- topics index + per-topic files (api.rb L167-238) ---
+  const topicsIndex: Record<string, any> = {}
+  for (const topic of [...mats.byTopic.keys()].sort()) {
+    const rawTopic = normalizeYamlValue(loadYamlTop(root, `metadata/${topic}.yaml`) || {})
+    const topicMats = mats.byTopic.get(topic) || []
+    const materials = topicMats.map((m) => {
+      const q: Record<string, any> = { ...m.api }
+      q.contributors = allContribIdsFm(m.api).map((c) => ctx.mapContributor(c))
+      const urls: Record<string, string> = {}
+      const tutApi = `${GTN_SITE}/api/topics/${topic}/tutorials/${m.slug}/tutorial.json`
+      if (m.handsOn) urls.hands_on = tutApi
+      if (m.slides) urls.slides = tutApi
+      q.urls = urls
+      return q
+    })
+    const out: Record<string, any> = { ...rawTopic }
+    out.materials = materials
+    out.editorial_board = (rawTopic.editorial_board || []).map((c: any) =>
+      ctx.mapContributor(String(c)),
+    )
+    if (rawTopic.type !== undefined && rawTopic.editorial_board !== undefined) {
+      topicsIndex[topic] = {
+        name: rawTopic.name,
+        title: rawTopic.title,
+        summary: rawTopic.summary,
+        url: `${GTN_SITE}/api/topics/${topic}.json`,
+        editorial_board: out.editorial_board,
+      }
+    }
+    setGenFile(map, `api/topics/${topic}.json`, pretty(out))
+    // per-tutorial files (api.rb post_write L315-349)
+    for (const m of topicMats) {
+      const mappedContribs = allContribIdsFm(m.api).map((c) => ctx.mapContributor(c))
+      if (m.handsOn) {
+        const p: Record<string, any> = { ...m.api, contributors: mappedContribs }
+        setGenFile(map, `api/topics/${topic}/tutorials/${m.slug}/tutorial.json`, compact(p))
+      }
+      if (m.slides) {
+        const slidesUrl = `/topics/${topic}/tutorials/${m.slug}/slides.html`
+        const overlay: Record<string, any> = {
+          ...normalizeYamlValue({ ...m.sliFm }),
+          url: slidesUrl,
+          topic_name: topic,
+          tutorial_name: m.slug,
+          dir: m.dirRel,
+          id: `${topic}/${m.slug}`,
+          short_id: ctx.shortIdByUrl.get(slidesUrl) || (m.sliFm.short_id ? String(m.sliFm.short_id) : null),
+          symlink: m.api.symlink ?? null,
+        }
+        const p: Record<string, any> = { ...m.api, ...overlay, contributors: mappedContribs }
+        setGenFile(map, `api/topics/${topic}/tutorials/${m.slug}/slides.json`, compact(p))
+      }
+    }
+  }
+  setGenFile(map, 'api/topics.json', pretty(topicsIndex))
+  // --- contributors / grants / organisations (api.rb L134-143) ---
+  // Note the upstream bug faithfully: the per-id loop iterates the
+  // contributors collection for every type prefix, and mapContributor
+  // resolves each id by fetch priority regardless of collection.
+  const collections: [string, Record<string, any>][] = [
+    ['contributors', ctx.contributorsRaw],
+    ['grants', ctx.grantsRaw],
+    ['organisations', ctx.orgsRaw],
+  ]
+  for (const [type, coll] of collections) {
+    const list = Object.keys(coll).map((id) => ctx.mapContributor(id))
+    setGenFile(map, `api/${type}.json`, compact(list))
+  }
+  for (const [type] of collections) {
+    for (const id of Object.keys(ctx.contributorsRaw)) {
+      setGenFile(map, `api/${type}/${id}.json`, pretty(ctx.mapContributor(id)))
+    }
+  }
+  // --- feedback (api.rb L129-132, L243) ---
+  // metadata/feedback.csv + feedback2.yaml are generated in deploy CI
+  // (bin/prepare_feedback.rb from a Google Sheet) and are not committed.
+  // When absent: feedback.json is [] (old shape is an array; Jekyll
+  // would have written null for missing data) and feedback2.json {}.
+  const fb2: any = loadYamlTop(root, 'metadata/feedback2.yaml')
+  if (fb2 && typeof fb2 === 'object') {
+    setGenFile(map, 'api/feedback2.json', compact(fb2))
+    try {
+      setGenFile(map, 'api/feedback2.yaml', fs.readFileSync(path.join(root, 'metadata/feedback2.yaml'), 'utf8'))
+    } catch {}
+  } else {
+    setGenFile(map, 'api/feedback2.json', '{}\n')
+  }
+  let feedbackRows: any[] | null = null
+  try {
+    const csvText = fs.readFileSync(path.join(root, 'metadata/feedback.csv'), 'utf8')
+    feedbackRows = parseCsvGen(csvText)
+  } catch {}
+  if (!feedbackRows && fb2 && typeof fb2 === 'object') {
+    feedbackRows = []
+    let idx = 0
+    for (const [topicId, byTut] of Object.entries<any>(fb2)) {
+      for (const [tutId, entries] of Object.entries<any>(byTut || {})) {
+        const tutTitle =
+          ctx.data.tutorialTitles?.[`${topicId}/${tutId}`] || tutId
+        const topicTitle = ctx.data.topics?.[topicId]?.title || topicId
+        for (const e of entries || []) {
+          const d = ymdOf(e?.date)
+          feedbackRows.push({
+            '': String(idx++),
+            note: String(e?.rating ?? ''),
+            pro: e?.pro ?? null,
+            con: e?.con ?? null,
+            anonymous: null,
+            tutorial: tutTitle,
+            topic: topicTitle,
+            month: d.slice(0, 7),
+            date: d,
+          })
+        }
+      }
+    }
+  }
+  setGenFile(map, 'api/feedback.json', pretty(feedbackRows || []))
+  try {
+    setGenFile(map, 'api/feedback.csv', fs.readFileSync(path.join(root, 'metadata/feedback.csv'), 'utf8'))
+  } catch {}
+  // --- top tools (api.rb L247) ---
+  setGenFile(map, 'api/top-tools.json', pretty(topTools))
+  // --- public server tools / toolcats / toolshed revisions ---
+  // These datasets are fetched in CI (`make annotate`); when absent
+  // Jekyll would have written `null` for nil site.data entries.
+  setGenFile(map, 'api/psl.json', compact(ctx.inventory ?? null))
+  if (ctx.inventory?.tools && typeof ctx.inventory.tools === 'object') {
+    const servers = serversRawGen(ctx) || []
+    for (const [tool, versionData] of Object.entries<any>(ctx.inventory.tools)) {
+      const d: Record<string, any> = {}
+      for (const [k, v] of Object.entries<any>(versionData || {})) {
+        d[k] = (Array.isArray(v) ? v : []).map((i: any) => servers[Number(i)] ?? null)
+      }
+      setGenFile(map, `api/psl/${tool}.json`, compact(d))
+    }
+  }
+  setGenFile(map, 'api/toolcats.json', compact(ctx.toolcats ?? null))
+  setGenFile(map, 'api/toolshed-revisions.json', compact(ctx.toolshedRevisions ?? null))
+  // --- swagger / version ---
+  try {
+    setGenFile(map, 'api/swagger.json', fs.readFileSync(path.join(root, 'api/swagger.json'), 'utf8'))
+  } catch {}
+  try {
+    const head = execSync('git rev-parse HEAD', { cwd: root, timeout: 10000 }).toString().trim()
+    let tags: string[] = []
+    try {
+      tags = execSync('git tag -l', { cwd: root, timeout: 10000 }).toString().trim().split('\n').filter(Boolean).sort()
+    } catch {}
+    const founding = '2015-06-29'
+    const age = (Date.now() - Date.parse(founding + 'T00:00:00Z')) / (365.25 * 24 * 3600 * 1000)
+    setGenFile(
+      map,
+      'api/version.json',
+      pretty({
+        git_revision: head || 'none',
+        git_revision_short: (head || 'none').slice(0, 7),
+        gtn_fork: process.env.GTN_FORK || 'galaxyproject',
+        git_tags: tags,
+        git_tags_recent: [...tags].reverse().slice(0, 3),
+        age,
+        founding_date: founding,
+      }),
+    )
+  } catch {}
+  // --- videos index for dev (production videos.json is emitted by the
+  // copy plugin's existing block; this matches its shape) ---
+  const videos: { id: string; topic: string; title: string }[] = []
+  for (const m of mats.all) {
+    if (!(m.sliFm && (m.sliFm.video === true || m.sliFm.video === 'true'))) continue
+    videos.push({
+      id: `${m.topic}/tutorials/${m.slug}/slides`,
+      topic: m.topicTitle,
+      title: stripTagsTop(m.sliFm.title || m.title),
+    })
+  }
+  setGenFile(map, 'api/videos.json', pretty(videos))
+  // --- webfinger (jekyll-webfinger.rb): contributors with fediverse
+  // fields. The scan drops these fields, so CONTRIBUTORS.yaml is read
+  // directly (ctx.contributorsRaw). Upstream these files 404 on GitHub
+  // Pages hosting (the `=`/`@` filename segments); emitted for parity.
+  for (const [id, raw] of Object.entries<any>(ctx.contributorsRaw)) {
+    const fedi = raw?.fediverse ? String(raw.fediverse) : ''
+    if (!fedi) continue
+    const flavor = raw?.fediverse_flavor ? String(raw.fediverse_flavor) : ''
+    const subscribe_url =
+      flavor === 'mastodon'
+        ? `${fedi.replace(/\/@[a-z]*$/, '')}/authorize_interaction?uri={uri}`
+        : `${fedi.replace(/\/[a-z]*$/, '')}/ostatus_subscribe?acct={uri}`
+    const f2 = fedi.replace(/https:\/\/(.*)\/@?(.*)/, 'https://$1/users/$2')
+    const profile = {
+      subject: `acct:${id}@training.galaxyproject.org`,
+      aliases: [f2],
+      links: [
+        { rel: 'http://webfinger.net/rel/profile-page', type: 'text/html', href: f2 },
+        { rel: 'self', type: 'application/activity+json', href: f2 },
+        {
+          rel: 'self',
+          type: 'application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
+          href: f2,
+        },
+        { rel: 'http://ostatus.org/schema/1.0/subscribe', template: subscribe_url },
+      ],
+    }
+    setGenFile(map, `api/fedi/resource=acct:${id}@training.galaxyproject.org.json`, JSON.stringify(profile))
+    setGenFile(map, `api/fedi/resource=acct:@${id}@training.galaxyproject.org.json`, JSON.stringify(profile))
+  }
+  return map
+}
+
+/* ---------------- feeds.rb: events + matrix + OPML ---------------- */
+const FEED_PRIO = [
+  'news', 'events', 'learning-pathways', 'tutorials', 'slides', 'recordings',
+  'faqs', 'workflows', 'contributors', 'grants', 'organisations',
+]
+const FEED_ICON: Record<string, string> = {
+  contributors: '🧑‍🏫', grants: '💰', organisations: '🏢', events: '📅',
+  tutorials: '📚', slides: '🖼️', news: '📰', faqs: '❓', workflows: '🛠️',
+  'learning-pathways': '🛤️', recordings: '🎥',
+}
+const FEED_TRACK = '?utm_source=matrix&utm_medium=newsbot&utm_campaign=matrix-news'
+function trackGen(url: string): string {
+  if (url.includes('utm_source=')) return url
+  if (url.includes('#')) return url.replace('#', FEED_TRACK + '#')
+  return url + FEED_TRACK
+}
+interface BucketItemGen {
+  date: string
+  group: string
+  title: string
+  url: string
+  summary: string
+  tags: string[]
+  authors: string[]
+  nonAuthors: string[]
+  cats: string[]
+  layout: string
+}
+function weekKeyGen(ymd: string): string {
+  // %Y-%W (Monday-first, zero-padded week number)
+  const d = new Date(`${ymd}T00:00:00Z`)
+  const day = (d.getUTCDay() + 6) % 7 // Mon=0
+  const thursday = new Date(d)
+  thursday.setUTCDate(d.getUTCDate() - day + 3)
+  const year = thursday.getUTCFullYear()
+  const firstThu = new Date(Date.UTC(year, 0, 4))
+  const fdow = (firstThu.getUTCDay() + 6) % 7
+  firstThu.setUTCDate(4 - fdow + 3)
+  const week = 1 + Math.round((thursday.getTime() - firstThu.getTime()) / (7 * 24 * 3600 * 1000))
+  return `${year}-${String(week).padStart(2, '0')}`
+}
+function collapseEventDatePrettyGen(start: string, end: string): string {
+  const s = start
+  const e = end || start
+  const pm = (x: string) => x.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  const a = pm(s)
+  const b = pm(e)
+  if (!a || !b) return s
+  const dash = ' – '
+  const mon = (mm: string) => MONTHS_LONG_GEN[Number(mm) - 1]
+  if (a[1] === b[1]) {
+    if (a[2] === b[2]) {
+      if (a[3] === b[3]) return `${mon(a[2])} ${Number(a[3])}, ${a[1]}`
+      return `${mon(a[2])} ${Number(a[3])}${dash}${Number(b[3])}, ${a[1]}`
+    }
+    return `${mon(a[2])} ${Number(a[3])}${dash}${mon(b[2])} ${Number(b[3])}, ${a[1]}`
+  }
+  return `${mon(a[2])} ${Number(a[3])}, ${a[1]}${dash}${mon(b[2])} ${Number(b[3])}, ${b[1]}`
+}
+let widgetCssGenCache: string | null = null
+function widgetCssGen(root: string): string {
+  if (widgetCssGenCache !== null) return widgetCssGenCache
+  try {
+    const xslt = fs.readFileSync(path.join(root, 'feed-widget.xslt.xml'), 'utf8')
+    widgetCssGenCache = xslt.match(/<style type="text\/css">([\s\S]*?)<\/style>/)?.[1] || ''
+  } catch {
+    widgetCssGenCache = ''
+  }
+  return widgetCssGenCache
+}
+function widgetHtmlGen(
+  root: string,
+  feedTitle: string,
+  selfUrl: string,
+  entries: { title: string; link: string; id: string; date: string; summary: string; tags: string[] }[],
+): string {
+  const css = widgetCssGen(root)
+  const items = entries
+    .map(
+      (it) => `<div class="entry" data-has-link="true" id="${escXmlTop(it.id)}">
+<h2><a target="_blank" href="${escXmlTop(it.link)}">${escXmlTop(it.title)}</a></h2>
+<div class="meta"><time datetime="${escXmlTop(it.date)}">${escXmlTop(it.date)}</time></div>
+<p class="summary">${escXmlTop(it.summary || '')}</p>
+<small>Tags: ${it.tags.map(escXmlTop).join(', ')}</small>
+<a target="_blank" class="cover" href="${escXmlTop(it.link)}"></a>
+</div>`,
+    )
+    .join('\n')
+  return `<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8"></meta>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"></meta>
+<title>${escXmlTop(feedTitle)} • GTN News </title>
+<link rel="icon" type="image/png" href="${escXmlTop(GTN_SITE)}/assets/images/GTN-60px.png"></link>
+<link href="https://fonts.googleapis.com/css2?family=Recursive:slnt,wght,CASL,CRSV,MONO@-15..0,300..800,0..1,0..1,1&amp;display=swap" rel="stylesheet"/>
+<style type="text/css">${css}</style>
+</head>
+<body>
+<header><hgroup><h1><a class="head_link" target="_blank" href="${escXmlTop(GTN_SITE)}/">${escXmlTop(feedTitle)}</a></h1></hgroup></header>
+<main>
+${items}
+</main>
+<footer><a target="_blank" href="${escXmlTop(selfUrl)}">🔗</a> • <a target="_blank" href="https://spdx.org/licenses/CC-BY-4.0">CC-BY 4.0</a></footer>
+<script data-domain="training.galaxyproject.org" src="https://plausible.galaxyproject.eu/js/plausible.js"></script>
+</body>
+</html>
+`
+}
+function serialiseFeedGen(
+  map: GenFileMap,
+  root: string,
+  feedPath: string,
+  feedTitle: string,
+  xmlBody: string,
+  plainEntries: { title: string; link: string; id: string; date: string; summary: string; tags: string[] }[],
+) {
+  const selfUrl = `${GTN_SITE}/${feedPath}`
+  const pi = (href: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?>\n<?xml-stylesheet type="text/xml" href="${href}"?>\n`
+  setGenFile(map, feedPath, pi(`${GTN_SITE}/feed.xslt.xml`) + xmlBody)
+  setGenFile(map, feedPath.replace(/\.xml$/, '.w.xml'), pi(`${GTN_SITE}/feed-widget.xslt.xml`) + xmlBody)
+  setGenFile(
+    map,
+    feedPath.replace(/\.xml$/, '.w.html'),
+    widgetHtmlGen(root, feedTitle, selfUrl, plainEntries),
+  )
+}
+function buildBucketGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen>): BucketItemGen[] {
+  const items: BucketItemGen[] = []
+  const today = new Date().toISOString().slice(0, 10)
+  const push = (it: BucketItemGen) => {
+    if (!it.date || it.date > today) return
+    items.push(it)
+  }
+  const byOrcid = new Map<string, string>()
+  for (const [id, raw] of Object.entries<any>(ctx.contributorsRaw)) {
+    if (raw?.orcid) byOrcid.set(String(raw.orcid).replace(/^https:\/\/orcid\.org\//, ''), id)
+  }
+  for (const m of mats.all) {
+    const dirRel = m.dirRel
+    if (!m.draft) {
+      if (m.handsOn) {
+        push({
+          date: pubOfGen(ctx, `${dirRel}/tutorial.md`),
+          group: 'tutorials',
+          title: stripTagsTop(m.tutFm.title || m.title),
+          url: m.url,
+          summary: summaryOfFm(m.tutFm, m.tutBody),
+          tags: [m.topic, ...genIdsOf(m.tutFm.tags).map(String)],
+          authors: authorsOfFm(m.tutFm),
+          nonAuthors: nonAuthorsOfFm(m.tutFm),
+          cats: contribCatsFm(m.tutFm),
+          layout: String(m.tutFm.layout || 'tutorial_hands_on'),
+        })
+      }
+      if (m.slides) {
+        push({
+          date: pubOfGen(ctx, `${dirRel}/slides.html`),
+          group: 'slides',
+          title: stripTagsTop(m.sliFm.title || m.title),
+          url: `/${dirRel}/slides.html`,
+          summary: summaryOfFm(m.sliFm, m.sliBody),
+          tags: [m.topic, ...genIdsOf(m.tutFm.tags).map(String)],
+          authors: authorsOfFm(m.sliFm),
+          nonAuthors: nonAuthorsOfFm(m.sliFm),
+          cats: contribCatsFm(m.sliFm),
+          layout: String(m.sliFm.layout || 'tutorial_slides'),
+        })
+      }
+      const pushRec = (rec: any, fmTitle: any, kind: 'tutorial' | 'slides') => {
+        const d = ymdOf(rec?.date)
+        const rtype = String(rec?.type || (kind === 'slides' ? 'Lecture' : 'Tutorial'))
+        // Anchor matches recordingsPageHtml (build generator), not the
+        // Ruby bucket's always-`tutorial-recording-` prefix.
+        push({
+          date: d,
+          group: 'recordings',
+          title: `Recording of ${stripTagsTop(fmTitle || m.title)}`,
+          url: `/${dirRel}/recordings/#${rtype.toLowerCase()}-recording-${slugifyGen(fmtLongGen(d))}`,
+          summary: `A ${rec?.length ?? ''} long recording is now available.`,
+          tags: [m.topic, ...genIdsOf(m.tutFm.tags).map(String)],
+          authors: [...genIdsOf(rec?.speakers), ...genIdsOf(rec?.captions)],
+          nonAuthors: [],
+          cats: [...genIdsOf(rec?.speakers), ...genIdsOf(rec?.captions)].map(
+            (a) => `contributions:authorship:${a}`,
+          ),
+          layout: '',
+        })
+      }
+      for (const r of Array.isArray(m.tutFm.recordings) ? m.tutFm.recordings : []) pushRec(r, m.tutFm.title, 'tutorial')
+      for (const r of Array.isArray(m.sliFm.recordings) ? m.sliFm.recordings : []) pushRec(r, m.sliFm.title, 'slides')
+      for (const r of Array.isArray(m.tutFm.slide_recordings) ? m.tutFm.slide_recordings : []) pushRec(r, m.tutFm.title, 'slides')
+    }
+    // workflows: Dir.glob in Ruby, drafts included
+    for (const wf of m.workflowInfos) {
+      const auth: string[] = []
+      for (const c of wf.info.creators || []) {
+        const orcid = String(c?.identifier || '').replace(/^https:\/\/orcid\.org\//, '')
+        auth.push((orcid && byOrcid.get(orcid)) || String(c?.name || ''))
+      }
+      const rel = `${dirRel}/workflows/${wf.file}`
+      push({
+        date: pubOfGen(ctx, rel),
+        group: 'workflows',
+        title: stripTagsTop(wf.info.wf?.name || wf.info.base),
+        url: `/${rel.replace(/\.ga$/, '.html')}`,
+        summary: wf.info.annotation ? stripTagsTop(wf.info.annotation) : '',
+        tags: ['workflows', m.topic, ...genIdsOf(wf.info.tags).map(String)],
+        authors: auth.filter(Boolean),
+        nonAuthors: [],
+        cats: auth.filter(Boolean).map((a) => `contributions:authorship:${a}`),
+        layout: '',
+      })
+    }
+  }
+  // events
+  for (const ev of ctx.data.eventsAll || []) {
+    const rel = String(ev.url || '').replace(/^\//, '').replace(/\.html$/, '.md')
+    const efm = readFmGen(ctx, rel).fm
+    push({
+      date: pubOfGen(ctx, rel),
+      group: 'events',
+      title: stripTagsTop(ev.title),
+      url: ev.url,
+      summary: ev.description ? stripTagsTop(ev.description) : '',
+      tags: ['event', ...genIdsOf(efm.tags).map(String)],
+      authors: authorsOfFm(efm),
+      nonAuthors: nonAuthorsOfFm(efm),
+      cats: contribCatsFm(efm),
+      layout: String(efm.layout || 'event'),
+    })
+  }
+  // news
+  for (const n of ctx.data.newsAll || []) {
+    push({
+      date: ymdOf(n.date),
+      group: 'news',
+      title: stripTagsTop(n.title),
+      url: String(n.url || ''),
+      summary: n.excerpt || '',
+      tags: ['news', ...genIdsOf(n.tags).map(String)],
+      authors: (n.authors || []).map(String),
+      nonAuthors: [],
+      cats: (n.authors || []).map((a: any) => `contributions:authorship:${String(a)}`),
+      layout: 'news',
+    })
+  }
+  // faqs (non-symlink, layout faq, non-draft)
+  const faqRels = new Set<string>()
+  for (const rel of walkGenFiles(ctx.root, 'faqs', ['.md'], [], true)) faqRels.add(rel)
+  for (const topic of mats.byTopic.keys()) {
+    for (const rel of walkGenFiles(ctx.root, `topics/${topic}`, ['.md'], [], true))
+      if (rel.includes('/faqs/')) faqRels.add(rel)
+  }
+  for (const rel of [...faqRels].sort()) {
+    const pf = readFmGen(ctx, rel)
+    if (String(pf.fm.layout || '') !== 'faq') continue
+    if (pf.fm.draft === true || pf.fm.draft === 'true') continue
+    if (/index\.md$/.test(rel) || /README\.md$/.test(rel)) continue
+    const seg = rel.split('/')[1] || ''
+    push({
+      date: pubOfGen(ctx, rel),
+      group: 'faqs',
+      title: stripTagsTop(pf.fm.title || rel),
+      url: '/' + rel.replace(/\.md$/, '.html'),
+      summary: summaryOfFm(pf.fm, pf.body),
+      tags: ['faqs', seg],
+      authors: authorsOfFm(pf.fm),
+      nonAuthors: nonAuthorsOfFm(pf.fm),
+      cats: contribCatsFm(pf.fm),
+      layout: 'faq',
+    })
+  }
+  // learning pathways
+  for (const p of ctx.data.pathways || []) {
+    const rel = `learning-pathways/${p.name}.md`
+    const pf = readFmGen(ctx, rel)
+    if (String(pf.fm.layout || '') !== 'learning-pathway') continue
+    push({
+      date: pubOfGen(ctx, rel),
+      group: 'learning-pathways',
+      title: stripTagsTop(pf.fm.title || p.title || p.name),
+      url: `/learning-pathways/${p.name}.html`,
+      summary: pf.fm.description
+        ? stripTagsTop(pf.fm.description)
+        : stripTagsTop((p as any).description || ''),
+      tags: ['learning-pathway', ...genIdsOf(pf.fm.tags || (p as any).tags).map(String)],
+      authors: authorsOfFm(pf.fm),
+      nonAuthors: nonAuthorsOfFm(pf.fm),
+      cats: contribCatsFm(pf.fm),
+      layout: 'learning-pathway',
+    })
+  }
+  // contributors / grants / organisations by joined month
+  const joinedItems = (
+    coll: Record<string, any>,
+    group: string,
+    tag: string,
+  ) => {
+    for (const [id, raw] of Object.entries<any>(coll)) {
+      const joined = raw?.joined ? ymdOf(String(raw.joined).slice(0, 7) + '-01') : ''
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(joined)) continue
+      push({
+        date: joined,
+        group,
+        title: `@${id}`,
+        url: `/hall-of-fame/${id}/`,
+        summary: `GTN Contributions from ${id}`,
+        tags: [tag],
+        authors: [],
+        nonAuthors: [],
+        cats: [],
+        layout: '',
+      })
+    }
+  }
+  joinedItems(ctx.contributorsRaw, 'contributors', 'contributor')
+  joinedItems(ctx.grantsRaw, 'grants', 'grant')
+  joinedItems(ctx.orgsRaw, 'organisations', 'organisation')
+  items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+  items.reverse()
+  return items
+}
+function feedHeaderGen(
+  selfPath: string,
+  alternatePath: string,
+  title: string,
+  subtitle: string,
+  updated: string,
+): string {
+  const selfUrl = `${GTN_SITE}/${selfPath}`
+  return `<feed xmlns="http://www.w3.org/2005/Atom">
+  <generator uri="https://jekyllrb.com/">Jekyll</generator>
+  <link href="${escXmlTop(selfUrl)}" rel="self"/>
+  <link href="${escXmlTop(`${GTN_SITE}/${alternatePath}`)}" rel="alternate"/>
+  <updated>${escXmlTop(updated)}</updated>
+  <id>${escXmlTop(selfUrl)}</id>
+  <title>${escXmlTop(title)}</title>
+  <subtitle>${escXmlTop(subtitle)}</subtitle>
+  <logo>${GTN_SITE}/assets/images/GTN-60px.png</logo>
+`
+}
+function nowRfcGen(): string {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00')
+}
+function matrixDigestGen(
+  ctx: GenCtx,
+  bucket: BucketItemGen[],
+  groupBy: 'day' | 'week' | 'month',
+  filterTopic?: string,
+): { xml: string; title: string; plain: any[] } {
+  void ctx
+  const today = new Date().toISOString().slice(0, 10)
+  let mats = filterTopic ? bucket.filter((x) => x.tags.includes(filterTopic)) : [...bucket]
+  mats = mats.filter((x) => {
+    if (groupBy === 'day') return x.date !== today
+    if (groupBy === 'week') return weekKeyGen(x.date) !== weekKeyGen(today)
+    return x.date.slice(0, 7) !== today.slice(0, 7)
+  })
+  const groups = new Map<string, BucketItemGen[]>()
+  for (const it of mats) {
+    const key =
+      groupBy === 'day' ? it.date : groupBy === 'week' ? weekKeyGen(it.date) : it.date.slice(0, 7)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(it)
+  }
+  const lookup = { day: 'Daily', week: 'Weekly', month: 'Monthly' } as const
+  const filterTitle = filterTopic
+    ? filterTopic.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase())
+    : null
+  const title = [filterTitle, `${lookup[groupBy]} Updates`].filter(Boolean).join(' — ')
+  const path = `feeds/${filterTopic ? `${filterTopic}-` : 'matrix-'}${groupBy}.xml`
+  const plain: any[] = []
+  const entries: string[] = []
+  for (const parts of groups.values()) {
+    const dates = parts.map((p) => p.date).sort()
+    const bucketDate = dates[0]
+    const titleDate =
+      groupBy === 'day'
+        ? `${MONTHS_LONG_GEN[Number(bucketDate.slice(5, 7)) - 1]} ${bucketDate.slice(8, 10)}, ${bucketDate.slice(0, 4)}`
+        : groupBy === 'week'
+          ? `W${weekKeyGen(bucketDate).slice(5)}, ${bucketDate.slice(0, 4)}`
+          : `${MONTHS_LONG_GEN[Number(bucketDate.slice(5, 7)) - 1]} ${bucketDate.slice(0, 4)}`
+    const byType = new Map<string, BucketItemGen[]>()
+    for (const p of parts) {
+      if (!byType.has(p.group)) byType.set(p.group, [])
+      byType.get(p.group)!.push(p)
+    }
+    const typeKeys = [...byType.keys()].sort(
+      (a, b) => (FEED_PRIO.indexOf(a) < 0 ? 99 : FEED_PRIO.indexOf(a)) - (FEED_PRIO.indexOf(b) < 0 ? 99 : FEED_PRIO.indexOf(b)),
+    )
+    let contentInner = ''
+    const plainParts: string[] = []
+    for (const type of typeKeys) {
+      const itemsT = byType.get(type)!
+      if (!itemsT.length) continue
+      const heading = `${FEED_ICON[type] || ''} ${type.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase())}`
+      let lis = ''
+      for (const it of itemsT) {
+        const href = trackGen(GTN_SITE + it.url)
+        const text = it.title + (groupBy !== 'day' ? ` (${fmtLongGen(it.date)})` : '')
+        lis += `          <li>
+            <a href="${escXmlTop(href)}">${escXmlTop(text)}</a>
+          </li>
+`
+        plainParts.push(it.title)
+      }
+      contentInner += `        <h4>${escXmlTop(heading)}</h4>
+        <ul>
+${lis}        </ul>
+`
+    }
+    const id = `${GTN_SITE}/${groupBy}/${bucketDate}`
+    entries.push(`  <entry>
+    <title>${escXmlTop(titleDate)}</title>
+    <id>${escXmlTop(id)}</id>
+    <published>${rfc3339Gen(dates[0])}</published>
+    <updated>${rfc3339Gen(dates.at(-1)!)}</updated>
+    <content type="xhtml">
+      <div xmlns="http://www.w3.org/1999/xhtml">
+${contentInner}      </div>
+    </content>
+    <author>
+      <name>GTN</name>
+      <uri>${GTN_SITE}/hall-of-fame/</uri>
+      <email>galaxytrainingnetwork@gmail.com</email>
+    </author>
+  </entry>`)
+    plain.push({
+      title: titleDate,
+      link: id,
+      id,
+      date: rfc3339Gen(bucketDate),
+      summary: plainParts.join('; '),
+      tags: [],
+    })
+  }
+  const xml =
+    feedHeaderGen(
+      path,
+      '',
+      title,
+      'The latest events, tutorials, slides, blog posts, FAQs, workflows, learning paths, recordings, and contributors in the GTN.',
+      nowRfcGen(),
+    ) + entries.join('\n') + '\n</feed>\n'
+  return { xml, title, plain }
+}
+function matrixItemizedGen(
+  ctx: GenCtx,
+  bucket: BucketItemGen[],
+  groupBy: 'day' | null,
+  filterTopic?: string,
+): { xml: string; title: string; plain: any[] } {
+  const today = new Date().toISOString().slice(0, 10)
+  let mats = filterTopic ? bucket.filter((x) => x.tags.includes(filterTopic)) : [...bucket]
+  if (groupBy === 'day') mats = mats.filter((x) => x.date !== today)
+  const lookup: Record<string, string> = { day: 'Daily', week: 'Weekly', month: 'Monthly', all: 'All' } as any
+  const filterTitle = filterTopic
+    ? filterTopic.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase())
+    : null
+  const title = ['GTN', filterTitle, lookup[groupBy || 'all'], 'Updates'].filter(Boolean).join(' ')
+  const path = `feeds/${filterTopic ? `${filterTopic}-` : 'matrix-'}${groupBy ? `${groupBy}.i` : 'all.i'}.xml`
+  // buckets: group_by nil in Ruby gives each item its own bucket
+  const buckets = new Map<string, BucketItemGen[]>()
+  for (const it of mats) {
+    const key = groupBy === 'day' ? it.date : `${it.date}|${buckets.size}`
+    if (!buckets.has(key)) buckets.set(key, [])
+    buckets.get(key)!.push(it)
+  }
+  const plain: any[] = []
+  const entries: string[] = []
+  for (const parts of buckets.values()) {
+    const dates = parts.map((p) => p.date).sort()
+    const bucketDate = dates[0]
+    const published =
+      groupBy === 'day' ? `${bucketDate}T14:24:00+00:00` : rfc3339Gen(bucketDate)
+    const byType = new Map<string, BucketItemGen[]>()
+    for (const p of parts) {
+      if (!byType.has(p.group)) byType.set(p.group, [])
+      byType.get(p.group)!.push(p)
+    }
+    const typeKeys = [...byType.keys()].sort(
+      (a, b) => (FEED_PRIO.indexOf(a) < 0 ? 99 : FEED_PRIO.indexOf(a)) - (FEED_PRIO.indexOf(b) < 0 ? 99 : FEED_PRIO.indexOf(b)),
+    )
+    for (const type of typeKeys) {
+      for (const it of byType.get(type)!) {
+        const href = `${GTN_SITE}${it.url}`
+        const prefixRaw = type
+          .replace(/s$/, '')
+          .replace(/-/g, ' ')
+          .replace(/^./, (c) => c.toUpperCase())
+          .replace(/Faq$/, 'FAQ')
+          .replace(/New$/, 'Post')
+        const entryTitle = `${FEED_ICON[it.group] || ''} New ${prefixRaw}: ${it.title}`
+        const catLines = [...new Set(it.tags)].map(
+          (t) => `    <category term="${escXmlTop(t)}"/>`,
+        )
+        const person = (id: string, tag: string) => {
+          const uri = id.includes(' ')
+            ? ''
+            : `\n      <${tag === 'author' ? 'uri' : 'uri'}>${GTN_SITE}/hall-of-fame/${escXmlTop(id)}/</${tag === 'author' ? 'uri' : 'uri'}>`
+          return `    <${tag}>\n      <name>${escXmlTop(id.includes(' ') ? id : stripTagsTop(id))}</name>${uri}\n    </${tag}>`
+        }
+        // author names via fetch_name are applied by caller-provided
+        // ids only in bucket items; names resolved in entries below
+        void person
+        entries.push('')
+        plain.push({
+          title: entryTitle,
+          link: trackGen(href),
+          id: href,
+          date: published,
+          summary: it.summary || '',
+          tags: [...new Set(it.tags)],
+        })
+        ;(entries as any).__items = (entries as any).__items || []
+        ;(entries as any).__items.push({ it, entryTitle, href, published, catLines })
+      }
+    }
+  }
+  const itemsArr: any[] = (entries as any).__items || []
+  const entryXmls = itemsArr.map(({ it, entryTitle, href, published, catLines }: any) => {
+    const authorBlock = (ids: string[], tag: string) =>
+      ids
+        .map((id) => {
+          const uri = id.includes(' ')
+            ? ''
+            : `\n      <uri>${GTN_SITE}/hall-of-fame/${escXmlTop(id)}/</uri>`
+          return `    <${tag}>\n      <name>${escXmlTop(ctx.nameOf(id))}</name>${uri}\n    </${tag}>`
+        })
+        .join('\n')
+    let authorsXml = authorBlock(it.authors, 'author')
+    if (!it.authors.length) {
+      authorsXml = `    <author>
+      <name>GTN</name>
+      <uri>${GTN_SITE}/hall-of-fame/</uri>
+      <email>galaxytrainingnetwork@gmail.com</email>
+    </author>`
+    }
+    const contribsXml = authorBlock(it.nonAuthors, 'contributor')
+    const contribCats = (it.cats || []).map(
+      (c: string) => `    <category term="${escXmlTop(c)}"/>`,
+    )
+    return `  <entry>
+    <published>${escXmlTop(published)}</published>
+    <updated>${escXmlTop(published)}</updated>
+    <id>${escXmlTop(href)}</id>
+    <link href="${escXmlTop(trackGen(href))}"/>
+${catLines.join('\n')}
+    <category term="new ${escXmlTop(it.layout || '')}"/>
+    <summary>${escXmlTop(it.summary || '')}</summary>
+    <title>${escXmlTop(entryTitle)}</title>
+${authorsXml}
+${contribsXml}
+${contribCats.join('\n')}
+  </entry>`
+  })
+  const xml =
+    feedHeaderGen(
+      path,
+      '',
+      title,
+      'The latest events, tutorials, slides, blog posts, FAQs, workflows, and contributors in the GTN.',
+      nowRfcGen(),
+    ) + entryXmls.join('\n') + '\n</feed>\n'
+  return { xml, title, plain }
+}
+function buildFeedsGen(
+  ctx: GenCtx,
+  bucket: BucketItemGen[],
+  topics: string[],
+): GenFileMap {
+  const map: GenFileMap = new Map()
+  const { root } = ctx
+  // events feed (feeds.rb generate_event_feeds)
+  const evEntries: { xml: string; plain: any }[] = []
+  const evList: any[] = []
+  for (const ev of ctx.data.eventsAll || []) {
+    const rel = String(ev.url || '').replace(/^\//, '').replace(/\.html$/, '.md')
+    const efm = readFmGen(ctx, rel).fm
+    if (efm.draft === true || efm.draft === 'true') continue
+    if (efm.event_over === true) continue
+    evList.push({ ev, efm, rel, pub: pubOfGen(ctx, rel) })
+  }
+  evList.sort((a, b) => (a.pub < b.pub ? -1 : a.pub > b.pub ? 1 : 0))
+  evList.reverse()
+  const evUpdated = evList.length ? rfc3339Gen(evList.map((x) => x.pub).filter(Boolean).sort().at(-1)!) : nowRfcGen()
+  for (const { ev, efm, pub } of evList) {
+    const link = `${GTN_SITE}${ev.url}`
+    const pubDate = pub ? rfc3339Gen(pub) : nowRfcGen()
+    const start = ymdOf(efm.date_start || ev.dateStart)
+    const end = ymdOf(efm.date_end || ev.dateEnd || start)
+    const pdate = collapseEventDatePrettyGen(start, end)
+    const cats: string[] = [
+      `starts:${rfc3339Gen(start)}`,
+      `ends:${rfc3339Gen(end)}`,
+      `days:${efm.duration ?? ''}`,
+    ]
+    let extLink = ''
+    if (efm.external && typeof efm.external === 'string') extLink = `\n    <link href="${escXmlTop(efm.external)}"/>`
+    const geo = efm.location?.geo
+    const geoXml =
+      geo && geo.lat !== undefined && geo.lon !== undefined
+        ? `\n    <georss>point</georss>`
+        : ''
+    const geoPoint =
+      geo && geo.lat !== undefined && geo.lon !== undefined
+        ? `\n    <georss>${escXmlTop(`${geo.lat} ${geo.lon}`)}</georss>`
+        : ''
+    void geoXml
+    const authorXml = (ids: string[], tag: string, withEmail: boolean) =>
+      ids
+        .map((id) => {
+          const email =
+            withEmail && efm.contact_email ? `\n      <email>${escXmlTop(efm.contact_email)}</email>` : ''
+          const uri = id.includes(' ')
+            ? ''
+            : `\n      <uri>${GTN_SITE}/hall-of-fame/${escXmlTop(id)}/</uri>`
+          return `    <${tag}>\n      <name>${escXmlTop(ctx.nameOf(id))}</name>${uri}${email}\n    </${tag}>`
+        })
+        .join('\n')
+    const organisers = genIdsOf(efm.contributions?.organisers)
+    const instructors = genIdsOf(efm.contributions?.instructors)
+    const contribCats: string[] = []
+    if (efm.contributions)
+      for (const [role, ids] of Object.entries<any>(efm.contributions))
+        for (const id of genIdsOf(ids)) contribCats.push(`contributions:${role}:${id}`)
+    const entryXml = `  <entry>
+    <title>${escXmlTop(`[${pdate}] ${stripTagsTop(ev.title)}`)}</title>
+    <link href="${escXmlTop(link)}"/>${extLink}
+    <id>${escXmlTop(link)}</id>
+    <published>${escXmlTop(pubDate)}</published>
+    <updated>${escXmlTop(pubDate)}</updated>
+${cats.map((c) => `    <category term="${escXmlTop(c)}"/>`).join('\n')}
+    <category term="new ${escXmlTop(String(efm.layout || 'event'))}"/>
+    <summary>${escXmlTop(efm.description ? String(efm.description) : '')}</summary>${geoPoint}
+${authorXml(organisers, 'author', true)}
+${authorXml(instructors, 'contributor', false)}
+${contribCats.map((c) => `    <category term="${escXmlTop(c)}"/>`).join('\n')}
+  </entry>`
+    evEntries.push({
+      xml: entryXml,
+      plain: {
+        title: `[${pdate}] ${stripTagsTop(ev.title)}`,
+        link,
+        id: link,
+        date: pubDate,
+        summary: efm.description ? stripTagsTop(String(efm.description)) : '',
+        tags: cats,
+      },
+    })
+  }
+  const evXml =
+    feedHeaderGen('events/feed.xml', 'events/', 'Events', 'Events in the Inter-Galactic Network', evUpdated) +
+    evEntries.map((e) => e.xml).join('\n') +
+    '\n</feed>\n'
+  serialiseFeedGen(map, root, 'events/feed.xml', 'Events', evXml, evEntries.map((e) => e.plain))
+  // matrix digest + itemized, global and per-topic (feeds.rb post_write)
+  for (const gb of ['day', 'week', 'month'] as const) {
+    const d = matrixDigestGen(ctx, bucket, gb)
+    serialiseFeedGen(map, root, `feeds/matrix-${gb}.xml`, d.title, d.xml, d.plain)
+  }
+  for (const gb of [null, 'day'] as const) {
+    const d = matrixItemizedGen(ctx, bucket, gb)
+    const fname = gb === null ? 'feeds/matrix-all.i.xml' : `feeds/matrix-${gb}.i.xml`
+    serialiseFeedGen(map, root, fname, d.title, d.xml, d.plain)
+  }
+  for (const topic of topics) {
+    const d = matrixDigestGen(ctx, bucket, 'month', topic)
+    serialiseFeedGen(map, root, `feeds/${topic}-month.xml`, d.title, d.xml, d.plain)
+    const di = matrixItemizedGen(ctx, bucket, null, topic)
+    serialiseFeedGen(map, root, `feeds/${topic}-all.i.xml`, di.title, di.xml, di.plain)
+  }
+  // OPML (feeds.rb generate_opml + post_write opml hash, including the
+  // upstream URL bugs: /topic/feed.xml singular and matrix-daily etc.)
+  const now = nowRfcGen()
+  const outline = (text: string, url: string) =>
+    `      <outline text="${escXmlTop(text)}" type="rss" version="RSS" xmlUrl="${escXmlTop(url)}" htmlUrl="${escXmlTop(url)}"/>`
+  const groups: [string, [string, string][]][] = [
+    ['GTN Events', [['Events', `${GTN_SITE}/events/feed.xml`]]],
+    [
+      'GTN Topics',
+      topics.map((t) => [`${t} all changes`, `${GTN_SITE}/topic/feed.xml`] as [string, string]),
+    ],
+    [
+      'GTN Topics - Digests',
+      topics.map(
+        (t) => [`${t} monthly changes`, `${GTN_SITE}/feeds/${t}-month.xml`] as [string, string],
+      ),
+    ],
+    [
+      'GTN Digests',
+      [
+        ['GTN Firehose', `${GTN_SITE}/feeds/matrix.i.xml`],
+        ['GTN daily changes', `${GTN_SITE}/feeds/matrix-daily.xml`],
+        ['GTN daily changes (itemized, one change per entry)', `${GTN_SITE}/feeds/matrix-daily.i.xml`],
+        ['GTN weekly changes', `${GTN_SITE}/feeds/matrix-weekly.xml`],
+        ['GTN monthly changes', `${GTN_SITE}/feeds/matrix-monthly.xml`],
+      ],
+    ],
+  ]
+  const opml = `<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head>
+    <title>Galaxy Training Network</title>
+    <dateCreated>${now}</dateCreated>
+    <dateModified>${now}</dateModified>
+    <ownerEmail>galaxytrainingnetwork@gmail.com</ownerEmail>
+  </head>
+  <body>
+${groups
+  .map(
+    ([g, items]) =>
+      `    <outline text="${escXmlTop(g)}">\n${items.map(([t, u]) => outline(t, u)).join('\n')}\n    </outline>`,
+  )
+  .join('\n')}
+  </body>
+</opml>
+`
+  setGenFile(map, 'feeds/gtn.opml', opml)
+  return map
+}
+
+/* ------------- by-tool, shortlinks, social, search, raw pages ------------- */
+function buildByToolFilesGen(ctx: GenCtx, topTools: Record<string, any>): GenFileMap {
+  const map: GenFileMap = new Map()
+  const metaFor = (toolId: string) => (ctx.toolMeta && typeof ctx.toolMeta === 'object' ? ctx.toolMeta[toolId] : null)
+  for (const [tool, data] of Object.entries<any>(topTools)) {
+    if (tool.includes('{{')) continue
+    // ordered_tool_ids (hooks.rb): fake 0.0.0 for bare ids, sort by
+    // Gem::Version(fix_version(v)), then reverse for display.
+    const ordered = (data.tool_id as [string, string][])
+      .map((x) => (x[0] === x[1] ? ([x[0], '0.0.0'] as [string, string]) : x))
+      .filter((x) => x[0] !== x[1])
+      .sort((a, b) => cmpVersionGen(a[1], b[1]))
+    const observed = [...ordered].reverse()
+    const latest =
+      ordered.length && ordered[ordered.length - 1][0]
+        ? ordered[ordered.length - 1][0]
+        : (data.tool_id?.[0]?.[0] ?? tool)
+    const meta = metaFor(latest) || metaFor(tool)
+    const displayName = meta?.name ? String(meta.name) : tool.split('/').at(-1) || tool
+    const displayDesc = meta?.desc ? String(meta.desc) : ''
+    const tsInfo = Array.isArray(ctx.toolshedRevisions?.[latest]) ? ctx.toolshedRevisions[latest] : null
+    const links: string[] = []
+    if (meta?.['bio.tools'])
+      links.push(
+        `<li><a href="https://bio.tools/${escXmlTop(meta['bio.tools'])}">bio.tools: ${escXmlTop(meta['bio.tools_name'] || meta['bio.tools'])}</a></li>`,
+      )
+    if (tsInfo)
+      links.push(
+        `<li><a href="https://toolshed.g2.bx.psu.edu/view/${escXmlTop(tsInfo[0])}/${escXmlTop(tsInfo[1])}/${escXmlTop(tsInfo[2])}">Galaxy ToolShed Repository</a></li>`,
+      )
+    const edamSection = (key: string, heading: string) => {
+      const terms: string[] = Array.isArray(meta?.[key]) ? meta[key].map(String) : []
+      if (!terms.length) return ''
+      return `<h3>${heading}</h3><ul>${terms
+        .map(
+          (t) =>
+            `<li><a href="https://www.ebi.ac.uk/ols4/ontologies/edam/classes/http%253A%252F%252Fedamontology.org%252F${escXmlTop(t)}">${escXmlTop(t)}</a></li>`,
+        )
+        .join('')}</ul>`
+    }
+    const observedHtml = observed
+      .map(([tid, ver]) => {
+        let serversHtml = ''
+        if (ctx.inventory) {
+          const sup = calcSupportedGen(ctx, [ver === '0.0.0' && tid === toolVersionGen(tid) && tid.split('/').length <= 5 ? tid : `${tid}/${ver}`])
+          const exact = (sup.exact || []).map(
+            (s: any) =>
+              `<li><a href="${escXmlTop(s.url)}?tool_id=${escXmlTop(tid)}&amp;version=${escXmlTop(ver)}">${escXmlTop(s.name)}${s.usegalaxy ? ' <abbr title="This is a UseGalaxy.* server which meets minimum requirements for a public Galaxy">⭐️</abbr>' : ''}</a></li>`,
+          )
+          serversHtml = `<ul>${exact.join('')}</ul>`
+        }
+        return `<details><summary>${escXmlTop(ver)}</summary>${serversHtml}</details>`
+      })
+      .join('\n')
+    const tutRows = (data.tutorials as any[])
+      .map(
+        ([_id, title, topicTitle, url]) =>
+          `<li>${escXmlTop(topicTitle)} / <a href="${GTN_SITE}${escXmlTop(url)}">${escXmlTop(stripTagsTop(title))}</a></li>`,
+      )
+      .join('\n')
+    const body = `<section>
+<hgroup><h1>${escXmlTop(displayName)}${displayDesc ? `: ${escXmlTop(displayDesc)}` : ''}</h1><pre>${escXmlTop(latest)}</pre></hgroup>
+<div class="row"><div class="col-md-3">
+<h2>Metadata</h2>
+<h3>Links</h3>
+<ul>${links.join('')}</ul>
+${edamSection('edam_operations', 'EDAM Operations')}
+${edamSection('edam_topics', 'EDAM Topics')}
+<h3>Observed Tool Versions</h3>
+<p>Within GTN tutorials</p>
+${observedHtml}
+</div>
+<div class="col-md-9"><h2>Relevant Tutorials</h2><ul>
+${tutRows}
+</ul></div></div>
+</section>`
+    const html = minimalShellTop(
+      `${displayName} / By Tool / Galaxy Training`,
+      body,
+      '',
+      { path: `/by-tool/${tool.replace(/%20/g, ' ')}.html` },
+    )
+    setGenFile(map, `by-tool/${tool.replace(/%20/g, ' ')}.html`, html)
+    // Previous (shorter) id page: hooks.rb emits a second full by_tool
+    // page (not a redirect) at owner/toolname.
+    if (tool.includes('/')) {
+      const parts = tool.split('/')
+      const previousId = `${parts[0]}/${parts[2]}`
+      if (previousId !== tool) {
+        const prevHtml = minimalShellTop(
+          `${displayName} / By Tool / Galaxy Training`,
+          body,
+          '',
+          { path: `/by-tool/${previousId}.html` },
+        )
+        setGenFile(map, `by-tool/${previousId}.html`, prevHtml)
+      }
+    }
+  }
+  return map
+}
+
+const SHORTLINK_TEMPLATE = `<!DOCTYPE html>
+<html lang="en-US">
+  <meta charset="utf-8">
+  <title>Redirecting&hellip;</title>
+  <link rel="canonical" href="REDIRECT_URL">
+  <script>location="REDIRECT_URL"</script>
+  <meta http-equiv="refresh" content="0; url=REDIRECT_URL">
+  <meta name="robots" content="noindex">
+  <h1>Redirecting&hellip;</h1>
+  <a href="REDIRECT_URL">Click here if you are not redirected.</a>
+</html>
+`
+function buildShortlinksGen(ctx: GenCtx): GenFileMap {
+  const map: GenFileMap = new Map()
+  // Emit every mapping even in subset builds: redirects are cheap
+  // and ids like short/T00001.html must exist in any artifact.
+  const emit = (file: string, target: string) => {
+    const dest = String(target).startsWith('http')
+      ? String(target)
+      : `/training-material${String(target).startsWith('/') ? '' : '/'}${target}`
+    setGenFile(map, file, SHORTLINK_TEMPLATE.split('REDIRECT_URL').join(dest.replace(/"/g, '%22')))
+  }
+  for (const [id, target] of Object.entries<string>(ctx.shortlinks.id)) {
+    emit(`short/${id}.html`, String(target))
+  }
+  for (const [name, target] of Object.entries<string>(ctx.shortlinks.name)) {
+    emit(`short/${name}.html`, String(target))
+  }
+  return map
+}
+
+function buildSocialGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen>): GenFileMap {
+  const map: GenFileMap = new Map()
+  const { root } = ctx
+  const meta: Record<string, number> = {}
+  const templates = new Map<string, string>()
+  const tplOf = (name: string): string | null => {
+    if (!templates.has(name)) {
+      try {
+        templates.set(name, fs.readFileSync(path.join(root, `assets/branding/social/${name}.svg`), 'utf8'))
+      } catch {
+        templates.set(name, '')
+      }
+    }
+    return templates.get(name) || null
+  }
+  const epochFor = (rels: string[]): number => {
+    const epochs = rels.map((r) => epochOfYmd(modOfGen(ctx, r)) || epochOfYmd(pubOfGen(ctx, r))).filter(Boolean)
+    return epochs.length ? Math.max(...epochs) : 0
+  }
+  const emitCard = (opts: {
+    template: string
+    url: string
+    title: string
+    authors: string[]
+    shortId?: string | null
+    modEpoch: number
+    genericTopicName: string
+    specific?: (tpl: string) => string
+  }) => {
+    const base = tplOf(opts.template)
+    if (!base) return
+    let tpl = opts.specific ? opts.specific(base) : base
+    tpl = tpl.split('TOPIC_NAME').join(opts.genericTopicName)
+    tpl = tpl.replace(/gxy\.io\/GTN:....../g, `gxy.io/GTN:${opts.shortId || ''}`)
+    tpl = tpl.split('TITLE2TITLE2').join('').split('TITLE3TITLE3').join('').split('TITLE4TITLE4').join('')
+    tpl = tpl
+      .split('TITLE1TITLE1')
+      .join(escXmlTop(String(opts.title || '').replace(/_/g, ' ')))
+    const a = opts.authors
+    tpl = tpl.split('AUTHOR1').join(a.length > 0 ? escXmlTop(a[0]) : '')
+    tpl = tpl.split('AUTHOR2').join(a.length > 1 ? escXmlTop(a[1]) : '')
+    tpl = tpl.split('AUTHOR3').join(a.length > 2 ? escXmlTop(a[2]) : '')
+    tpl = tpl.split('AUTHOR4').join(a.length > 4 ? 'et al.' : a.length > 3 ? escXmlTop(a[3]) : '')
+    const svgPath = opts.url.endsWith('.html') ? opts.url.slice(0, -5) + '.svg' : `${opts.url}index.svg`
+    setGenFile(map, svgPath.replace(/^\//, ''), tpl)
+    meta[svgPath] = opts.modEpoch
+  }
+  const genericTopicForUrl = (url: string): string => {
+    const parts = url.split('/')
+    const i = parts.indexOf('topics')
+    if (i < 0) return ''
+    const tid = parts[i + 1]
+    return String(ctx.data.topics?.[tid]?.title || tid || '').toUpperCase()
+  }
+  const authorNames = (ids: string[]): string[] => ids.map((id) => ctx.nameOf(id))
+  // topics
+  for (const topic of [...mats.byTopic.keys()].sort()) {
+    const topicMeta = ctx.data.topics?.[topic]
+    const fm = readFmGen(ctx, `topics/${topic}/index.md`).fm
+    if (String(fm.layout || '') !== 'topic') continue
+    emitCard({
+      template: 'topic',
+      url: `/topics/${topic}/`,
+      title: String(topicMeta?.title || topic),
+      authors: authorNames(genIdsOf(topicMeta?.editorial_board)),
+      shortId: ctx.shortIdByUrl.get(`/topics/${topic}/`) || null,
+      modEpoch: epochFor([
+        `topics/${topic}/index.md`,
+        `topics/${topic}/metadata.yaml`,
+        `metadata/${topic}.yaml`,
+      ]),
+      genericTopicName: genericTopicForUrl(`/topics/${topic}/`),
+      specific: (t) => t.split('TOPIC_NAME').join('Topic'),
+    })
+  }
+  // tutorials / slides / recordings / workflows
+  for (const m of mats.all) {
+    const tutUrl = `/${m.dirRel}/tutorial.html`
+    if (m.handsOn && String(m.tutFm.layout || '') === 'tutorial_hands_on') {
+      emitCard({
+        template: 'tutorial',
+        url: tutUrl,
+        title: String(m.tutFm.title || m.title),
+        authors: authorNames(authorsOfFm(m.tutFm)),
+        shortId: ctx.shortIdByUrl.get(tutUrl) || (m.tutFm.short_id ? String(m.tutFm.short_id) : null),
+        modEpoch: epochFor([`${m.dirRel}/tutorial.md`]),
+        genericTopicName: genericTopicForUrl(tutUrl),
+      })
+    }
+    const sliLayout = String(m.sliFm.layout || '')
+    if (m.slides && (sliLayout === 'tutorial_slides' || sliLayout === 'introduction_slides')) {
+      const sliUrl = `/${m.dirRel}/slides.html`
+      emitCard({
+        template: 'slides',
+        url: sliUrl,
+        title: String(m.sliFm.title || m.title),
+        authors: authorNames(authorsOfFm(m.sliFm)),
+        shortId: ctx.shortIdByUrl.get(sliUrl) || (m.sliFm.short_id ? String(m.sliFm.short_id) : null),
+        modEpoch: epochFor([`${m.dirRel}/slides.html`]),
+        genericTopicName: genericTopicForUrl(sliUrl),
+      })
+    }
+    // recordings (generator-recordings emits for every material)
+    {
+      const recUrl = `/${m.dirRel}/recordings/`
+      const chosenRecs = Array.isArray(m.chosenFm.recordings) ? [...m.chosenFm.recordings].reverse() : []
+      const ids: string[] = []
+      for (const r of chosenRecs)
+        for (const id of [...genIdsOf(r?.speakers), ...genIdsOf(r?.captioners)])
+          if (!ids.includes(id)) ids.push(id)
+      emitCard({
+        template: 'recording',
+        url: recUrl,
+        title: `Recordings for ${stripTagsTop(m.chosenFm.title || m.title)}`,
+        authors: authorNames(ids),
+        shortId: ctx.shortIdByUrl.get(recUrl) || null,
+        modEpoch: epochFor([m.handsOn ? `${m.dirRel}/tutorial.md` : `${m.dirRel}/slides.html`]),
+        genericTopicName: genericTopicForUrl(recUrl),
+      })
+    }
+    for (const wf of m.workflowInfos) {
+      const wfUrl = `/${m.dirRel}/workflows/${wf.info.base}.html`
+      // workflow pages use the .ga basename (not the slugified wfname)
+      const realUrl = `/${wf.info.rel.replace(/\.ga$/, '.html')}`
+      let modEpoch = 0
+      try {
+        modEpoch = Math.floor(fs.statSync(path.join(root, wf.info.rel)).mtimeMs / 1000)
+      } catch {}
+      emitCard({
+        template: 'workflow',
+        url: realUrl,
+        title: String(wf.info.wf?.name || wf.info.base),
+        authors: (wf.info.creators || []).map((c: any) => String(c?.name || '')).filter(Boolean),
+        shortId: ctx.shortIdByUrl.get(realUrl) || null,
+        modEpoch,
+        genericTopicName: genericTopicForUrl(realUrl),
+        specific: (t) => t.split('TOPIC_NAME').join(String(m.topicTitle).toUpperCase()),
+      })
+      void wfUrl
+    }
+  }
+  // faqs
+  const faqRels = new Set<string>()
+  for (const rel of walkGenFiles(root, 'faqs', ['.md'])) faqRels.add(rel)
+  for (const topic of mats.byTopic.keys()) {
+    for (const rel of walkGenFiles(root, `topics/${topic}`, ['.md']))
+      if (rel.includes('/faqs/')) faqRels.add(rel)
+  }
+  for (const rel of [...faqRels].sort()) {
+    const pf = readFmGen(ctx, rel)
+    if (String(pf.fm.layout || '') !== 'faq') continue
+    if (pf.fm.draft === true || pf.fm.draft === 'true') continue
+    const url = '/' + rel.replace(/\.md$/, '.html')
+    emitCard({
+      template: 'faq',
+      url,
+      title: String(pf.fm.title || rel),
+      authors: authorNames(authorsOfFm(pf.fm)),
+      shortId: ctx.shortIdByUrl.get(url) || (pf.fm.short_id ? String(pf.fm.short_id) : null),
+      modEpoch: epochFor([rel]),
+      genericTopicName: genericTopicForUrl(url),
+      specific: (t) => {
+        if (url.includes('faqs/gtn')) return t.split('TOPIC_NAME').join('GTN FAQ')
+        if (url.includes('faqs/galaxy')) return t.split('TOPIC_NAME').join('Galaxy FAQ')
+        return t
+      },
+    })
+  }
+  // events (layout event only; event-external falls through Ruby's
+  // case and is skipped, as are news posts — no news/default branch)
+  for (const ev of ctx.data.eventsAll || []) {
+    const rel = String(ev.url || '').replace(/^\//, '').replace(/\.html$/, '.md')
+    const efm = readFmGen(ctx, rel).fm
+    if (String(efm.layout || '') !== 'event') continue
+    emitCard({
+      template: 'event',
+      url: ev.url,
+      title: String(efm.title || ev.title),
+      authors: authorNames(genIdsOf(efm.contributions?.organisers)),
+      shortId: ctx.shortIdByUrl.get(ev.url) || (efm.short_id ? String(efm.short_id) : null),
+      modEpoch: epochFor([rel]),
+      genericTopicName: genericTopicForUrl(ev.url),
+      specific: (t) => {
+        let out = t.split('TOPIC_NAME').join('EVENT')
+        if (efm.mode === 'online') out = out.split('In-Person').join('Online')
+        if (efm.async === false) out = out.split('Asynchronous').join('Synchronous')
+        return out
+      },
+    })
+  }
+  // learning pathways
+  for (const p of ctx.data.pathways || []) {
+    const rel = `learning-pathways/${p.name}.md`
+    const pf = readFmGen(ctx, rel)
+    if (String(pf.fm.layout || '') !== 'learning-pathway') continue
+    emitCard({
+      template: 'learning-pathway',
+      url: `/learning-pathways/${p.name}.html`,
+      title: String(pf.fm.title || p.title || p.name),
+      authors: authorNames(genIdsOf(pf.fm.editorial_board)),
+      shortId: ctx.shortIdByUrl.get(`/learning-pathways/${p.name}.html`) || null,
+      modEpoch: epochFor([rel]),
+      genericTopicName: genericTopicForUrl(`/learning-pathways/${p.name}.html`),
+      specific: (t) => t.split('TOPIC_NAME').join('LP'),
+    })
+  }
+  setGenFile(map, 'api/social-meta.json', JSON.stringify(meta))
+  return map
+}
+
+let lunrCache: any = undefined
+function loadLunrGen(): any {
+  if (lunrCache !== undefined) return lunrCache
+  try {
+    lunrCache = createRequire(import.meta.url)('lunr')
+  } catch {
+    lunrCache = null
+  }
+  return lunrCache
+}
+function buildSearchJsonGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen>): string {
+  const stub = JSON.stringify({
+    version: '2.3.9',
+    fields: ['title', 'meta', 'contributors', 'content'],
+    fieldVectors: [],
+    invertedIndex: {},
+    pipeline: [],
+  })
+  const lunr = loadLunrGen()
+  if (!lunr) return stub
+  const props = ['tags', 'questions', 'objectives', 'key_points']
+  const metaOf = (fm: Record<string, any>): string =>
+    props
+      .map((p) => (Array.isArray(fm[p]) ? fm[p].join(' ') : ''))
+      .filter(Boolean)
+      .join('\n')
+  const docs: any[] = []
+  for (const m of mats.all) {
+    if (!m.handsOn) continue
+    const rel = `${m.dirRel}/tutorial.md`
+    const filtered = m.tutBody
+      .split('\n')
+      .filter((x) => x[0] !== '>')
+      .filter((x) => x[0] !== '{')
+      .filter((x) => x !== '')
+      .join('\n')
+    docs.push({
+      id: rel,
+      title: String(m.tutFm.title || ''),
+      content: filtered,
+      contributors: genIdsOf(m.tutFm.contributors).join(' '),
+      meta: metaOf(m.tutFm),
+    })
+  }
+  const faqRels = new Set<string>()
+  for (const rel of walkGenFiles(ctx.root, 'faqs', ['.md'], [], true)) faqRels.add(rel)
+  for (const topic of mats.byTopic.keys()) {
+    for (const rel of walkGenFiles(ctx.root, `topics/${topic}`, ['.md'], [], true))
+      if (rel.includes('faqs/')) faqRels.add(rel)
+  }
+  for (const rel of [...faqRels].sort()) {
+    const pf = readFmGen(ctx, rel)
+    if (String(pf.fm.layout || '') !== 'faq') continue
+    docs.push({
+      id: rel,
+      title: String(pf.fm.title || ''),
+      content: pf.body,
+      contributors: genIdsOf(pf.fm.contributors).join(' '),
+      meta: metaOf(pf.fm),
+    })
+  }
+  try {
+    const idx = lunr(function (this: any) {
+      this.ref('id')
+      this.field('title')
+      this.field('meta')
+      this.field('contributors')
+      this.field('content')
+      for (const d of docs) this.add(d)
+    })
+    return JSON.stringify(idx)
+  } catch (e) {
+    console.warn('[gtn] lunr index build failed, emitting empty stub:', e)
+    return stub
+  }
+}
+
+function buildRawTemplatePagesGen(
+  ctx: GenCtx,
+  mats: ReturnType<typeof buildMaterialsGen>,
+  topTools: Record<string, any>,
+): GenFileMap {
+  const map: GenFileMap = new Map()
+  const { root } = ctx
+  const readBody = (rel: string) => {
+    try {
+      const p = parseFrontmatter(fs.readFileSync(path.join(root, rel), 'utf8'))
+      return p
+    } catch {
+      return { fm: {} as Record<string, any>, body: '' }
+    }
+  }
+  const extractScript = (body: string): string => {
+    const m = body.match(/<script>([\s\S]*)<\/script>\s*$/)
+    return m ? `\n<script>${m[1]}</script>\n` : ''
+  }
+  // --- search-tools.html (metadata/public-server-tools.json) ---
+  {
+    const { fm, body } = readBody('search-tools.html')
+    const servers = serversRawGen(ctx)
+    const hasPsl = !!(ctx.inventory?.tools && servers)
+    let rows = ''
+    let nServers = 0
+    let nTools = 0
+    if (hasPsl) {
+      nServers = servers!.length
+      nTools = Object.keys(ctx.inventory.tools).length
+      for (const [tool, versions] of Object.entries<any>(ctx.inventory.tools)) {
+        for (const [version, idxs] of Object.entries<any>(versions || {})) {
+          const guid = version && version !== '_' ? `${tool}/${version}` : tool
+          const srv = (Array.isArray(idxs) ? idxs : [])
+            .map((i: any) => servers![Number(i)])
+            .filter(Boolean)
+            .map(
+              (s: any, i2: number, arr: any[]) =>
+                `<a href="${escXmlTop(s.url)}?tool_id=${escXmlTop(guid)}">${escXmlTop(s.name)}</a>${i2 < arr.length - 1 ? ', ' : ''}`,
+            )
+            .join('')
+          rows += `<tr><td>${escXmlTop(guid)}</td><td>${srv}</td></tr>\n`
+        }
+      }
+    } else {
+      // Fallback inventory: tools referenced by tutorials/workflows in
+      // this tree; server availability per version is unknown without
+      // the PSL dataset, so servers are listed as candidates to check.
+      const toolSet = new Set<string>()
+      for (const m of mats.all) for (const t of m.tools) toolSet.add(t)
+      const sorted = [...toolSet].sort()
+      nServers = (ctx.data.serversFull || []).length
+      nTools = sorted.length
+      for (const tool of sorted) {
+        const srv = (ctx.data.serversFull || [])
+          .map(
+            (s: any, i2: number, arr: any[]) =>
+              `<a href="${escXmlTop(s.url)}?tool_id=${escXmlTop(tool)}">${escXmlTop(s.name)}</a>${i2 < arr.length - 1 ? ', ' : ''}`,
+          )
+          .join('')
+        rows += `<tr><td>${escXmlTop(tool)}</td><td>${srv}</td></tr>\n`
+      }
+    }
+    const spinner = fs.existsSync(path.join(root, 'assets/jbrowse/img/spinner.gif'))
+      ? `<img src="/training-material/assets/jbrowse/img/spinner.gif" id="spinner" alt="Loading spinner">`
+      : ''
+    const gapNote = hasPsl
+      ? ''
+      : `<p><em>Note: the public-server tool inventory (metadata/public-server-tools.json, generated by bin/supported-fetch.py in CI) was not present in this build, so this page lists tools referenced by GTN tutorials/workflows with candidate servers to check, rather than confirmed per-version server availability. See GalaxyCat above for the maintained search.</em></p>`
+    const bodyHtml = `<blockquote>
+<a href="https://galaxycat.france-bioinformatique.fr/">GalaxyCat</a> does the
+same thing as this search, but better! Please go use that. Their search includes EDAM operation filtering as well as other nice features.
+</blockquote>
+<p>This allows you to search the list of tools available on the <a href="https://galaxyproject.org/use/">public Galaxy servers</a>,
+known to the Galaxy Hub. The list of tools is updated daily. These results
+include tools from the ${nServers}
+responding Galaxy servers, including ${nTools} tools total.</p>
+${gapNote}
+<div class="row" id="search-form"><div class="col-md-12"><div class="form-group">
+<label for="title">Tool ID</label>
+<input type="text" class="form-control" id="title" placeholder="toolshed.g2.bx.psu.edu/repos/simon-gladman/velvetoptimiser/velvetoptimiser" oninput="onInputDebounced()">
+<button class="btn btn-primary" onclick="search()">Search</button>
+</div></div></div>
+${spinner}
+<table class="table" id="results" style="table-layout: fixed; display: none">
+<thead><tr><th scope="col">GUID</th><th scope="col">Servers</th></tr></thead>
+<tbody>
+${rows}</tbody>
+</table>`
+    setGenFile(
+      map,
+      'search-tools.html',
+      minimalShellTop(
+        String(fm.title || 'GTN Pan-Galactic Tool Search'),
+        bodyHtml,
+        `<script src="/training-material/assets/js/jquery.slim.min.js"></script>${extractScript(body)}`,
+        { path: '/search-tools.html' },
+      ),
+    )
+  }
+  // --- workflows/list.html + embed.html (metadata/workflows.yml) ---
+  const wfData: any[] | null = (() => {
+    const y = loadYamlTop(root, 'metadata/workflows.yml')
+    return Array.isArray(y) ? y : null
+  })()
+  const workflowRows = (embed: boolean): { rows: string; count: number } => {
+    const tgt = embed ? ' target="_top"' : ''
+    if (wfData) {
+      const rows = wfData
+        .map((w: any) => {
+          const tags = (Array.isArray(w.tags) ? w.tags : [])
+            .map(
+              (t: any) =>
+                `<span class="label label-default tutorial_tag" style="--color-primary: ${colourTagHex(String(t))}; --color-darker: ${colourTagHex(String(t))}; --color-dimmed: ${colourTagHex(String(t))};">${escXmlTop(String(t))}</span>`,
+            )
+            .join('')
+          const links = (Array.isArray(w.ids) ? w.ids : [])
+            .map(([srv, id]: any) => {
+              if (String(srv) === 'https://workflowhub.eu')
+                return `<a href="${escXmlTop(srv)}/workflows/${escXmlTop(id)}"${tgt}>${escXmlTop(srv)} <i class="fa fa-external-link-alt" aria-hidden="true"></i></a><br/>
+<a href="https://my.galaxy.training/?path=/workflows/trs_import%3ftrs_server=workflowhub.eu%26run_form=true%26trs_id=${escXmlTop(id)}%26trs_version=1"${tgt}>Load in Galaxy</a>`
+              return `<a href="${escXmlTop(srv)}/published/workflow?id=${escXmlTop(id)}"${tgt}>${escXmlTop(srv)} <i class="fa fa-external-link-alt" aria-hidden="true"></i></a>`
+            })
+            .join('')
+          return `<tr><td><div>${escXmlTop(stripTagsTop(w.name || ''))}</div><div class="tags">${tags}</div></td><td>${escXmlTop(w.owner || '')}</td><td>${escXmlTop(w.updated || '')}</td><td>${links}</td></tr>`
+        })
+        .join('\n')
+      return { rows, count: wfData.length }
+    }
+    // Fallback: workflows declared in this tree (.ga files). The live
+    // UseGalaxy/WorkflowHub inventory (bin/workflows-fetch.rb) is a
+    // CI-generated dataset and was not present in this build.
+    const rowsArr: string[] = []
+    for (const m of mats.all) {
+      for (const wf of m.workflowInfos) {
+        const tags = (wf.info.tags || [])
+          .map((t: any) => String(t).replace(/^name:/, ''))
+          .map(
+            (t: string) =>
+              `<span class="label label-default tutorial_tag" style="--color-primary: ${colourTagHex(t)}; --color-darker: ${colourTagHex(t)}; --color-dimmed: ${colourTagHex(t)};">${escXmlTop(t)}</span>`,
+          )
+          .join('')
+        const owner = (wf.info.creators || []).map((c: any) => String(c?.name || '')).filter(Boolean).join(', ')
+        const relHtml = `/${wf.info.rel.replace(/\.ga$/, '.html')}`
+        const updated = fmtDayGen(modOfGen(ctx, wf.info.rel))
+        const links =
+          `<a href="${GTN_SITE}${escXmlTop(relHtml)}"${tgt}>GTN workflow page</a><br/>` +
+          `<a href="https://my.galaxy.training/?path=/workflows/trs_import%3Frun_form=true%26trs_url=${encodeURIComponent(wf.api.trs_endpoint)}"${tgt}>Load in Galaxy</a>` +
+          (wf.api.workflowhub_id
+            ? `<br/><a href="https://workflowhub.eu/workflows/${escXmlTop(wf.api.workflowhub_id)}"${tgt}>WorkflowHub</a>`
+            : '')
+        rowsArr.push(
+          `<tr><td><div>${escXmlTop(stripTagsTop(wf.info.wf?.name || wf.info.base))}</div><div class="tags">${tags}</div></td><td>${escXmlTop(owner)}</td><td>${escXmlTop(updated)}</td><td>${links}</td></tr>`,
+        )
+      }
+    }
+    return { rows: rowsArr.join('\n'), count: rowsArr.length }
+  }
+  for (const kind of ['list', 'embed'] as const) {
+    const rel = kind === 'list' ? 'workflows/list.html' : 'workflows/embed.html'
+    const { fm, body } = readBody(rel)
+    const { rows, count } = workflowRows(kind === 'embed')
+    const serverNames = (ctx.data.serversFull || []).map((s: any) => escXmlTop(s.name)).join(', ')
+    const gapNote = wfData
+      ? ''
+      : `<p><em>Note: the live cross-server workflow inventory (metadata/workflows.yml, generated by bin/workflows-fetch.rb in CI) was not present in this build, so workflows declared in GTN tutorials are listed instead, with TRS “Load in Galaxy” links.</em></p>`
+    const intro =
+      kind === 'list'
+        ? `<p>We are testing a new search experience. Tell us what you think!</p>
+<p>This site currently lists ${count} workflows from ${serverNames} and WorkflowHub.eu. It is updated weekly.</p>
+${gapNote}
+<label for="title">Search</label>
+<div class="row" id="search-form">
+<div class="col-md-8"><div class="form-group"><input type="text" class="form-control" id="title" placeholder="Search Materials" oninput="onInputDebounced()"></div></div>
+<div class="col-md-2"><button style="width: 100%" class="btn btn-primary" onclick="search()">Search</button></div>
+<div class="col-md-2">Results: <span id="results-count">${count}</span></div>
+</div>`
+        : gapNote
+    const bodyHtml = `${intro}
+<style>#results{table-layout:fixed}#results .tags{display:flex;flex-wrap:wrap}</style>
+<table class="table" id="results" style="table-layout:fixed">
+<thead><tr><th scope="col">Name</th><th scope="col">Owner</th><th scope="col">Updated</th><th scope="col">Links</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>`
+    setGenFile(
+      map,
+      rel,
+      minimalShellTop(String(fm.title || 'GTN Pan-Galactic Workflow Search'), bodyHtml, extractScript(body), {
+        path: `/${rel}`,
+      }),
+    )
+  }
+  // --- stats/top-tools.html ---
+  {
+    const rows = Object.entries<any>(topTools)
+      .filter(([tool]) => !tool.includes('{{'))
+      .map(([tool, data]) => {
+        const tuts = (data.tutorials as any[])
+          .map(
+            ([_id, title, topicTitle, url]) =>
+              `<li>${escXmlTop(topicTitle)} / <a href="${GTN_SITE}${escXmlTop(url)}">${escXmlTop(stripTagsTop(title))}</a></li>`,
+          )
+          .join('')
+        return `<tr><td><a href="/training-material/by-tool/${escXmlTop(tool)}.html">${escXmlTop(tool)}</a></td><td><ul>${tuts}</ul></td></tr>`
+      })
+      .join('\n')
+    const bodyHtml = `<table class="table table-striped"><thead><tr><th>Tool</th><th>Tutorials</th></tr></thead><tbody>
+${rows}
+</tbody></table>`
+    setGenFile(
+      map,
+      'stats/top-tools.html',
+      minimalShellTop('Top Tools', bodyHtml, '', { path: '/stats/top-tools.html' }),
+    )
+  }
+  void mats
+  return map
+}
+
+/** Build every generated file (API, feeds, by-tool, shortlinks,
+ *  social cards, search index, raw-template pages) as one map.
+ *  Used by the copy plugin at build time and by the dev middleware. */
+function buildGeneratedFilesGen(root: string, data: any): GenFileMap {
+  const ctx = makeGenCtx(root, data)
+  const mats = buildMaterialsGen(ctx)
+  const topTools = buildTopToolsGen(ctx, mats.all)
+  const out: GenFileMap = new Map()
+  const merge = (m: GenFileMap) => {
+    for (const [k, v] of m) out.set(k, v)
+  }
+  merge(buildApiFilesGen(ctx, mats, topTools))
+  const topics = [...mats.byTopic.keys()].sort()
+  const bucket = buildBucketGen(ctx, mats)
+  merge(buildFeedsGen(ctx, bucket, topics))
+  merge(buildByToolFilesGen(ctx, topTools))
+  merge(buildShortlinksGen(ctx))
+  merge(buildSocialGen(ctx, mats))
+  setGenFile(out, 'search.json', buildSearchJsonGen(ctx, mats))
+  merge(buildRawTemplatePagesGen(ctx, mats, topTools))
+  return out
+}
+
+/* ---------------- dev-mode lightweight page renderers ----------------
+ * The production recordings/workflow pages are generated inside the
+ * copy plugin's emitGenerated closure (deeply bundle-bound: git
+ * history, RO-Crate, mermaid port). These dev renderers reuse the
+ * same URL scheme, anchors, TRS endpoints and proxy script so dev
+ * clicks never 404, with simpler bodies (no version history/mermaid
+ * graph rendering beyond the raw graph text). */
+function devBadgeGen(ctx: GenCtx, idRaw: any): string {
+  const id = String(idRaw)
+  const person = ctx.data.contributors?.[id]
+  const name = person?.name ? String(person.name) : id
+  let avatar = `https://avatars.githubusercontent.com/${id}?s=36`
+  if (person?.avatarUrl) {
+    const a = String(person.avatarUrl)
+    avatar = /^https?:\/\//.test(a) ? a.replace(/\?s=72$/, '?s=36') : GTN_BASE + '/' + a.replace(/^\//, '')
+  }
+  return `<a href="/training-material/hall-of-fame/${escXmlTop(id)}/" class="contributor-badge-inline contributor-${escXmlTop(id)}"><img src="${escXmlTop(avatar)}" alt="${escXmlTop(name)} avatar" width="36" class="avatar" /> ${escXmlTop(name)}</a>`
+}
+function devRecordingsPageGen(root: string, topic: string, slug: string): string | null {
+  const dirRel = `topics/${topic}/tutorials/${slug}`
+  const tutPath = path.join(root, dirRel, 'tutorial.md')
+  const sliPath = path.join(root, dirRel, 'slides.html')
+  if (!fs.existsSync(tutPath) && !fs.existsSync(sliPath)) return null
+  const ctx = makeGenCtx(root, scanSite(root))
+  const tutFm = fs.existsSync(tutPath) ? readFmGen(ctx, `${dirRel}/tutorial.md`).fm : {}
+  const sliFm = fs.existsSync(sliPath) ? readFmGen(ctx, `${dirRel}/slides.html`).fm : {}
+  const title = stripTagsTop(tutFm.title || sliFm.title || slug)
+  const merged: { rec: any; kind: 'tutorial' | 'slides' }[] = []
+  const seen = new Set<string>()
+  const add = (rec: any, kind: 'tutorial' | 'slides') => {
+    const key = `${rec?.youtube_id || ''}|${ymdOf(rec?.date)}|${rec?.type || ''}`
+    if (seen.has(key)) return
+    seen.add(key)
+    merged.push({ rec, kind })
+  }
+  for (const r of Array.isArray(tutFm.recordings) ? tutFm.recordings : []) add(r, 'tutorial')
+  for (const r of Array.isArray(tutFm.slide_recordings) ? tutFm.slide_recordings : []) add(r, 'slides')
+  for (const r of Array.isArray(sliFm.recordings) ? sliFm.recordings : []) add(r, 'slides')
+  merged.sort((a, b) => (ymdOf(a.rec?.date) < ymdOf(b.rec?.date) ? 1 : -1))
+  const recHtml = merged
+    .map(({ rec, kind }) => {
+      const ymd = ymdOf(rec?.date)
+      const rtype = String(rec?.type || (kind === 'slides' ? 'Lecture' : 'Tutorial'))
+      const anchor = `${rtype.toLowerCase()}-recording-${slugifyGen(fmtLongGen(ymd))}`
+      return `<h2 id="${escXmlTop(anchor)}"> ${escXmlTop(`${rtype} Recording - ${fmtLongGen(ymd)}`)} </h2>
+<div class="row recording"><div class="col-md-6 recording-video"><iframe width="100%" height="300" src="https://www.youtube-nocookie.com/embed/${escXmlTop(String(rec?.youtube_id || ''))}" title="${escXmlTop(title)} recording" frameborder="0" loading="lazy" allowfullscreen></iframe></div>
+<div class="col-md-6"><table class="table table-striped"><tbody>
+<tr><th colspan="2" style="text-align: center"> About this Recording </th></tr>
+<tr><td><strong>Speakers</strong></td><td>${genIdsOf(rec?.speakers).map((id) => devBadgeGen(ctx, id)).join(' ')}</td></tr>
+<tr><td><strong>Captioners</strong></td><td>${genIdsOf(rec?.captioners).map((id) => devBadgeGen(ctx, id)).join(' ')}</td></tr>
+<tr><td><strong>Length</strong></td><td>${escXmlTop(String(rec?.length || ''))}</td></tr>
+<tr><td><strong>Created</strong></td><td>${escXmlTop(fmtLongGen(ymd))}</td></tr>
+</tbody></table></div></div><br><br>`
+    })
+    .join('\n')
+  const body = `<section class="tutorial"><h1 data-toc-skip>Recordings - ${escXmlTop(title)} </h1>
+<p>Dev rendering of the recordings page (production build renders the full metadata table). The tutorial may have changed after the recording was made.</p>
+${recHtml || '<p>No recordings for this material.</p>'}
+</section>`
+  return minimalShellTop(`Recordings for ${title}`, body, '', {
+    path: `/${dirRel}/recordings/index.html`,
+  })
+}
+function devWorkflowListGen(root: string, topic: string, slug: string): string | null {
+  const dirRel = `topics/${topic}/tutorials/${slug}`
+  const wfDir = path.join(root, dirRel, 'workflows')
+  let files: string[] = []
+  try {
+    files = fs.readdirSync(wfDir).filter((f) => f.endsWith('.ga')).sort()
+  } catch {
+    return null
+  }
+  if (!fs.existsSync(path.join(root, dirRel, 'tutorial.md')) && !files.length) return null
+  const ctx = makeGenCtx(root, scanSite(root))
+  const tutFm = readFmGen(ctx, `${dirRel}/tutorial.md`).fm
+  const rows = files
+    .map((f) => {
+      const info = workflowInfoGen(ctx, `${dirRel}/workflows/${f}`)
+      const name = stripTagsTop(info?.wf?.name || f.replace(/\.ga$/, ''))
+      const updated = fmtDayGen(modOfGen(ctx, `${dirRel}/workflows/${f}`))
+      return `<tr><td><a href="${escXmlTop(f.replace(/\.ga$/, '.html'))}">${escXmlTop(name)}</a></td><td>${escXmlTop(updated)}</td></tr>`
+    })
+    .join('\n')
+  const body = `<section><h1 data-toc-skip>Workflows</h1>
+<p>These workflows are associated with <a href="../tutorial.html">${escXmlTop(stripTagsTop(tutFm.title || slug))}</a> (dev rendering).</p>
+<table class="table table-striped"><thead><tr><th>Workflow</th><th>Updated</th></tr></thead><tbody>
+${rows}
+</tbody></table></section>`
+  return minimalShellTop('Workflows', body, '', { path: `/${dirRel}/workflows/index.html` })
+}
+function devWorkflowPageGen(root: string, topic: string, slug: string, htmlName: string): string | null {
+  const dirRel = `topics/${topic}/tutorials/${slug}`
+  const base = htmlName.replace(/\.html$/, '')
+  const gaRel = `${dirRel}/workflows/${base}.ga`
+  if (!fs.existsSync(path.join(root, gaRel))) return null
+  const ctx = makeGenCtx(root, scanSite(root))
+  const info = workflowInfoGen(ctx, gaRel)
+  if (!info) return null
+  const tutFm = readFmGen(ctx, `${dirRel}/tutorial.md`).fm
+  const wfid = `${topic}-${slug}`
+  const wfname = info.base.toLowerCase().replace(/[^a-z0-9]/g, '-')
+  const trs = `${GTN_SITE}/api/ga4gh/trs/v2/tools/${wfid}/versions/${wfname}`
+  const servers = ((ctx.data as any).serversFull || []).map(
+    (s: any) =>
+      `<li class="dropdown-item"><a href="${escXmlTop(s.url)}/workflows/trs_import?run_form=true&amp;trs_url=${escXmlTop(trs)}">${escXmlTop(s.human || s.name)}</a></li>`,
+  )
+  const body = `<section>
+<hgroup><h1 data-toc-skip>${escXmlTop(stripTagsTop(info.wf?.name || info.base))}</h1><p>${escXmlTop(wfid)}/${escXmlTop(wfname)}</p></hgroup>
+${info.annotation ? `<p>${escXmlTop(String(info.annotation))}</p>` : ''}
+<p><span tabindex="0" role="button" class="workflow show-when-galaxy-proxy-active" data-workflow="${escXmlTop(trs)}">Launch in Tutorial Mode</span>
+<a href="/training-material/faqs/galaxy/tutorial_mode.html" class="show-when-galaxy-proxy-active"><i class="fas fa-question-circle" aria-hidden="true"></i></a></p>
+<p><span class="dropdown"><button class="btn btn-primary dropdown-toggle" type="button" data-toggle="dropdown" aria-expanded="false">Run Workflow in Galaxy</button>
+<ul class="dropdown-menu">
+${servers.join('\n')}
+<li class="dropdown-item hide-when-galaxy-proxy-active"><a href="https://my.galaxy.training/?path=/workflows/trs_import%3Frun_form=true%26trs_url=${encodeURIComponent(trs)}">Import to another server (≥23.0+ only!)</a></li>
+</ul></span>
+<a class="btn btn-primary" href="/training-material/${escXmlTop(gaRel)}">Download</a></p>
+<p>Associated tutorial: <a href="../tutorial.html">${escXmlTop(stripTagsTop(tutFm.title || slug))}</a> (dev rendering; the production build adds inputs/outputs/tools tables, version history and the mermaid graph).</p>
+<h2>Tools</h2>
+<table class="table table-striped"><thead><tr><th>Tool</th></tr></thead><tbody>
+${info.tools.map((t: string) => `<tr><td>${escXmlTop(t)}</td></tr>`).join('\n')}
+</tbody></table>
+</section>`
+  const scripts = `<script src="/training-material/assets/js/jquery.slim.min.js"></script>
+<script src="/training-material/assets/js/bootstrap.min.js"></script>
+${PROXY_SCRIPT}`
+  return minimalShellTop(
+    `${stripTagsTop(info.wf?.name || info.base)} / ${stripTagsTop(tutFm.title || slug)}`,
+    body,
+    scripts,
+    { path: `/${gaRel.replace(/\.ga$/, '.html')}` },
+  )
+}
+function devVideoLibraryGen(root: string): Record<string, any> {
+  const data: any = scanSite(root)
+  const ctx = makeGenCtx(root, data)
+  const mats = buildMaterialsGen(ctx)
+  const libraryData: Record<string, any> = {}
+  const idList = genIdsOf
+  for (const m of mats.all) {
+    const isVideo = m.sliFm && (m.sliFm.video === true || m.sliFm.video === 'true')
+    const recs = Array.isArray(m.tutFm.recordings) ? m.tutFm.recordings : []
+    const srecs = [
+      ...(Array.isArray(m.tutFm.slide_recordings) ? m.tutFm.slide_recordings : []),
+      ...(Array.isArray(m.sliFm.recordings) ? m.sliFm.recordings : []),
+    ]
+    if (!isVideo && !recs.length && !srecs.length) continue
+    const entry = (libraryData[m.topic] ??= {
+      topic_id: m.topic,
+      topic_name: m.topicTitle,
+      automated_videos: [] as any[],
+      manual_videos: [] as any[],
+    })
+    if (isVideo) {
+      entry.automated_videos.push({
+        title: stripTagsTop(m.sliFm.title || m.title),
+        vid: `${m.topic}/tutorials/${m.slug}/slides`,
+        type: 'internal',
+        speakers: ['awspolly'],
+        captioners: idList(m.sliFm.contributions?.authorship || m.tutFm.contributions?.authorship || m.tutFm.contributors),
+        cover: `https://training.galaxyproject.org/videos/topics/${m.topic}/tutorials/${m.slug}/slides.mp4.png`,
+      })
+    }
+    const pushManual = (arr: any[]) => {
+      if (!arr.length) return
+      const rec = [...arr].sort((a, b) => String(a?.date || '').localeCompare(String(b?.date || ''))).at(-1)
+      if (!rec?.youtube_id) return
+      entry.manual_videos.push({
+        title: stripTagsTop(m.sliFm.title || m.title),
+        vid: String(rec.youtube_id),
+        type: 'youtube',
+        speakers: idList(rec.speakers),
+        captioners: idList(rec.captioners),
+        cover: `https://img.youtube.com/vi/${rec.youtube_id}/sddefault.jpg`,
+      })
+    }
+    pushManual(srecs)
+    pushManual(recs)
+  }
+  for (const k of Object.keys(libraryData)) {
+    if (!libraryData[k].automated_videos.length) delete libraryData[k].automated_videos
+    if (!libraryData[k].manual_videos.length) delete libraryData[k].manual_videos
+  }
+  return libraryData
+}
+function devWatchPageGen(root: string): string | null {
+  const src = path.join(root, 'videos/watch.html')
+  if (!fs.existsSync(src)) return null
+  const data: any = scanSite(root)
+  const libraryData = devVideoLibraryGen(root)
+  const jsJson = (v: any) => JSON.stringify(v).replace(/</g, '\\u003c')
+  let html = parseFrontmatter(fs.readFileSync(src, 'utf8')).body
+  html = html
+    .replace(/\{\{\s*site\s*\|\s*get_videos_for_videos_page\s*\|\s*jsonify\s*\}\}/g, jsJson(libraryData))
+    .replace(/\{\{\s*site\.data\.contributors\s*\|\s*jsonify\s*\}\}/g, jsJson(data.contributors || {}))
+    .replace(/\{%-?\s*link\s+videos\/index\.md\s*-?%\}/g, '/training-material/videos/index.html')
+    .replace(/\{\{\s*site\.baseurl\s*\}\}/g, '/training-material')
+  return html
+}
+function devVideosIndexGen(root: string): string | null {
+  if (!fs.existsSync(path.join(root, 'videos/index.html'))) return null
+  const data: any = scanSite(root)
+  const ctx = makeGenCtx(root, data)
+  const lib = devVideoLibraryGen(root)
+  const sections = Object.keys(lib)
+    .sort()
+    .map((k) => {
+      const t = lib[k]
+      let s = `<h2 id="${escXmlTop(String(t.topic_id))}">${escXmlTop(String(t.topic_name))}</h2>\n`
+      if (t.automated_videos?.length)
+        s += `<h3>Automated Videos from Slides</h3><ul>${t.automated_videos.map((v: any) => `<li><a href="/training-material/videos/watch.html?v=${escXmlTop(String(v.vid))}">${escXmlTop(String(v.title || ''))}</a></li>`).join('')}</ul>\n`
+      if (t.manual_videos?.length)
+        s += `<h3>Human Recordings</h3><ul>${t.manual_videos.map((v: any) => `<li><a href="/training-material/videos/watch.html?v=${escXmlTop(String(v.vid))}&amp;player=youtube">${escXmlTop(String(v.title || ''))}</a></li>`).join('')}</ul>\n`
+      return s
+    })
+    .join('\n')
+  void ctx
+  return minimalShellTop(
+    'GTN Video Library',
+    `<h1>GTN Video Library</h1>\n${sections}`,
+    '',
+    { path: '/videos/index.html' },
+  )
 }
 
 /** Files whose authored HTML crosses markdown boundaries in ways Vue's
@@ -497,7 +3389,8 @@ export function gtnMdPlugin(root: string) {
         path.posix.dirname(relSlash),
         plugin.absRefs,
       )
-      if (!isProd) text = fixMissingAssets(text, path.dirname(id), root)
+      if (!isProd || process.env.GTN_ONLY_TOPIC || process.env.GTN_ONLY_TOPICS)
+        text = fixMissingAssets(text, path.dirname(id), root)
 
       // Rename layout -> gtn_layout (VitePress reserves `layout: home|doc|page`).
       const fmMatch = code.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/)
@@ -652,21 +3545,121 @@ export function gtnMdPlugin(root: string) {
     },
 
     configureServer(server: any) {
+      // Lazily built generated-files map (API/feeds/by-tool/shortlinks/
+      // social/search/raw-template pages), shared with the production
+      // bundle emission. Built once per dev server; restart the dev
+      // server to pick up content changes (scanSite is cached anyway).
+      let devFiles: GenFileMap | null = null
+      const getDevFiles = (): GenFileMap => {
+        if (!devFiles) devFiles = buildGeneratedFilesGen(root, scanSite(root))
+        return devFiles
+      }
       server.middlewares.use((req: any, res: any, next: any) => {
         const url: string = req.url || ''
         const clean = url.split('?')[0].replace(/^\/training-material\//, '')
+        const send = (html: string, type = 'text/html; charset=utf-8') => {
+          res.setHeader('Content-Type', type)
+          res.end(html)
+        }
         if (/^topics\/.*\/slides(_[A-Z]+)*\.html$/.test(clean)) {
           try {
             const html = renderDeckForFile(root, plugin, clean)
             if (html) {
-              res.setHeader('Content-Type', 'text/html; charset=utf-8')
-              res.end(html)
+              send(html)
               return
             }
           } catch (e) {
             // Not silent: a throwing deck used to fall through to the
             // SPA 404 page with no trace in the dev log.
             console.error(`[gtn] failed to render slides deck for ${clean}:`, e)
+          }
+        }
+        // Recordings pages (topics/<t>/tutorials/<s>/recordings/)
+        let m = clean.match(
+          /^topics\/([^/]+)\/tutorials\/([^/]+)\/recordings\/?(?:index\.html)?$/,
+        )
+        if (m) {
+          try {
+            const html = devRecordingsPageGen(root, m[1], m[2])
+            if (html) {
+              send(html)
+              return
+            }
+          } catch (e) {
+            console.error(`[gtn] dev recordings page failed for ${clean}:`, e)
+          }
+        }
+        // Per-tutorial workflow list + per-workflow pages
+        m = clean.match(/^topics\/([^/]+)\/tutorials\/([^/]+)\/workflows\/?(?:index\.html)?$/)
+        if (m) {
+          try {
+            const html = devWorkflowListGen(root, m[1], m[2])
+            if (html) {
+              send(html)
+              return
+            }
+          } catch (e) {
+            console.error(`[gtn] dev workflow list failed for ${clean}:`, e)
+          }
+        }
+        m = clean.match(/^topics\/([^/]+)\/tutorials\/([^/]+)\/workflows\/([^/]+)\.html$/)
+        if (m) {
+          try {
+            const html = devWorkflowPageGen(root, m[1], m[2], `${m[3]}.html`)
+            if (html) {
+              send(html)
+              return
+            }
+          } catch (e) {
+            console.error(`[gtn] dev workflow page failed for ${clean}:`, e)
+          }
+        }
+        // Videos: watch page (transformed like the copy plugin) + index
+        if (clean === 'videos/watch.html') {
+          try {
+            const html = devWatchPageGen(root)
+            if (html) {
+              send(html)
+              return
+            }
+          } catch (e) {
+            console.error(`[gtn] dev watch page failed:`, e)
+          }
+        }
+        if (clean === 'videos/index.html' || clean === 'videos/' || clean === 'videos') {
+          try {
+            const html = devVideosIndexGen(root)
+            if (html) {
+              send(html)
+              return
+            }
+          } catch (e) {
+            console.error(`[gtn] dev videos index failed:`, e)
+          }
+        }
+        // Generated static files shared with production builds
+        const isGeneratedPath =
+          clean.startsWith('api/') ||
+          clean.startsWith('feeds/') ||
+          clean.startsWith('by-tool/') ||
+          clean.startsWith('short/') ||
+          clean === 'search.json' ||
+          clean.startsWith('events/feed') ||
+          clean === 'search-tools.html' ||
+          clean === 'workflows/list.html' ||
+          clean === 'workflows/embed.html' ||
+          clean === 'stats/top-tools.html' ||
+          (clean.endsWith('.svg') &&
+            /^(topics|faqs|events|learning-pathways)\//.test(clean))
+        if (isGeneratedPath) {
+          try {
+            const ent = getDevFiles().get(clean)
+            if (ent) {
+              send(String(ent.content), ent.contentType)
+              return
+            }
+          } catch (e) {
+            console.error(`[gtn] dev generated file failed for ${clean}:`, e)
           }
         }
         next()
@@ -1859,6 +4852,15 @@ ${sections}
 `
                 this.emitFile({ type: 'asset', fileName: clean, source: html })
               }
+            } else if (
+              clean === 'search-tools.html' ||
+              clean === 'workflows/list.html' ||
+              clean === 'workflows/embed.html' ||
+              clean === 'stats/top-tools.html'
+            ) {
+              // Raw Liquid/JS templates: rendered data-backed from the
+              // generated-files map emitted below (mirrors the old
+              // Jekyll pages); never copied verbatim.
             } else {
               emitCopy(clean, src)
             }
@@ -2494,12 +5496,22 @@ ${items}
           closeOl()
           return `<blockquote class="hands_on"><div class="box-title hands_on-title" id="hands-on-importing-a-workflow"><i class="fas fa-pencil-alt"></i> Hands On: Importing a workflow</div>\n${out.join('\n')}\n</blockquote>`
         }
-        const pageShell = (title: string, body: string, extraScripts = '') => `<!DOCTYPE html>
+        const pageShell = (
+          title: string,
+          body: string,
+          extraScripts = '',
+          opts?: { path?: string; description?: string; image?: string },
+        ) => `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
 <title>${esc(title)}</title>
+${opts?.path ? `<link rel="canonical" href="${esc(siteUrl + opts.path)}">
+<meta property="og:site_name" content="Galaxy Training Network">
+<meta property="og:title" content="${esc(title)}">
+${opts.description ? `<meta property="og:description" content="${esc(opts.description)}">\n` : ''}<meta property="og:image" content="${esc(opts.image || `${siteUrl}/assets/images/GTNLogo1000.png`)}">
+` : ''}
 <link rel="shortcut icon" href="/training-material/assets/images/GTN-60px.png" type="image/x-icon">
 <link rel="stylesheet" href="/training-material/assets/css/bootstrap.min.css">
 <link rel="stylesheet" href="/training-material/assets/css/vars.gen.css">
@@ -2516,6 +5528,7 @@ hgroup p{font-family:monospace;font-size:0.8rem}
 .contributor-badge-inline img{width:36px;height:36px;border-radius:50%;vertical-align:middle}
 pre.mermaid{background:transparent}
 .show-when-galaxy-proxy-active{display:none!important}
+${PROXY_CSS}
 .tutorial_tag{background:var(--color-darker,#6c757d);color:#fff;border-radius:.25em;padding:.1em .4em;display:inline-block;margin:.1em 0}
 </style>
 </head>
@@ -3081,11 +6094,17 @@ workflow-install -g GALAXY -a API_KEY -w workflow.ga --publish-workflows
 <script src="/training-material/assets/js/bootstrap.min.js"></script>
 <script src="/training-material/assets/js/mermaid@10.6.1.js"></script>
 <script>mermaid.initialize({startOnLoad:true});</script>
+${PROXY_SCRIPT}
 `
           return pageShell(
             `${stripTags(info.title)} / ${stripTags(lite.title)} / ${String(data.topics[topic]?.title || topic)}`,
             body,
             scripts,
+            {
+              path: `/${rel.replace(/\.ga$/, '.html')}`,
+              description: stripTags(wf.annotation || ''),
+              image: `${siteUrl}/${rel.replace(/\.ga$/, '.svg')}`,
+            },
           )
         }
         const workflowListHtml = (
@@ -3113,6 +6132,8 @@ ${rows}
           return pageShell(
             `Workflows / ${stripTags(lite.title)} / ${String(data.topics[topic]?.title || topic)}`,
             body,
+            '',
+            { path: `/topics/${topic}/tutorials/${lite.slug}/workflows/index.html` },
           )
         }
         const recordingsPageHtml = (topic: string, lite: any) => {
@@ -3192,6 +6213,11 @@ ${recHtml}
           return pageShell(
             `Recordings for ${title} / ${title} / ${String(data.topics[topic]?.title || topic)}`,
             body,
+            '',
+            {
+              path: `/topics/${topic}/tutorials/${lite.slug}/recordings/index.html`,
+              image: `${siteUrl}/topics/${topic}/tutorials/${lite.slug}/recordings/index.svg`,
+            },
           )
         }
         // GA4GH TRS endpoints + RO-Crate zip per workflow, mirroring
@@ -3449,6 +6475,33 @@ ${recHtml}
         emitGenerated()
       } catch (e) {
         console.error('[gtn] Jekyll-generated pages/feeds emission failed:', e)
+        if (strict) throw e
+      }
+      // API JSON, events/matrix feeds + OPML, by-tool pages, shortlink
+      // redirects, social cards + social-meta, search.json (Lunr), and
+      // the raw-template pages (search-tools, workflows list/embed,
+      // stats/top-tools) — all from the shared builders above, which
+      // the dev middleware also serves. Existing bundle entries are
+      // only replaced for the raw-template pages (the copy loop above
+      // skipped them, so this is normally a no-op guard).
+      try {
+        const genFiles = buildGeneratedFilesGen(root, scanSite(root))
+        const rawTemplates = new Set([
+          'search-tools.html',
+          'workflows/list.html',
+          'workflows/embed.html',
+          'stats/top-tools.html',
+        ])
+        for (const [fileName, ent] of genFiles) {
+          const fname = fileName.split(/[?#]/)[0]
+          if (Object.prototype.hasOwnProperty.call(bundle, fname)) {
+            if (rawTemplates.has(fname)) bundle[fname].source = ent.content
+            continue
+          }
+          this.emitFile({ type: 'asset', fileName: fname, source: ent.content })
+        }
+      } catch (e) {
+        console.error('[gtn] generated API/feeds/by-tool/social emission failed:', e)
         if (strict) throw e
       }
     },

@@ -172,7 +172,11 @@ function generateTagPages(root: string, data: ReturnType<typeof scanSite>) {
       const tag = topic.name.slice('by_tag_'.length)
       writeIfChanged(
         path.join(root, 'tags', slugify(tag), 'index.md'),
-        `---\nlayout: topic\ntopic_name: ${JSON.stringify(topic.name)}\ntitle: ${JSON.stringify(tag)}\n---\n`,
+        `---\nlayout: topic\ntopic_name: ${JSON.stringify(topic.name)}\ntitle: ${JSON.stringify(topic.title || tag)}\n---\n`,
+      )
+      writeIfChanged(
+        path.join(root, 'tags', slugify(tag), 'embed.md'),
+        `---\nlayout: topic-embed\ntopic_name: ${JSON.stringify(topic.name)}\ntitle: ${JSON.stringify(topic.title || tag)}\n---\n`,
       )
     } else if (topic.tag_based) {
       const idx = path.join(root, 'topics', topic.name, 'index.md')
@@ -814,6 +818,9 @@ export function generateData(root: string) {
     ratingsByPath: data.ratingsByPath,
     tutorialTitles: data.tutorialTitles,
     tagColors: data.tagColors,
+    tagPageSlugs: Object.keys(data.topics)
+      .filter((n) => n.startsWith('by_tag_'))
+      .map((n) => slugify(n.slice('by_tag_'.length))),
     icons: data.icons,
     boxLabels: data.boxLabels,
     contributorsGeojson: {

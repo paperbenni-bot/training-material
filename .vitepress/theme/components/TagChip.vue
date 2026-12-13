@@ -14,14 +14,25 @@ const slug = computed(() =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, ''),
 )
+// Only tags with generated pages link (mirrors list_all_tags upstream:
+// news/pathway-only tags like "event" have no page — old site 404s
+// there too; render those as plain chips). Absent field (stale data)
+// keeps the historic always-link behavior.
+const hasPage = computed(() => {
+  const slugs = (gtn as any).tagPageSlugs as string[] | undefined
+  return !slugs || slugs.includes(slug.value)
+})
 </script>
 
 <template>
   <a
-    v-if="label"
+    v-if="label && hasPage"
     class="gtn-tag"
     :href="`/training-material/tags/${slug}/`"
     :style="{ '--tag-bg': color(label) }"
     >{{ label }}</a
   >
+  <span v-else-if="label" class="gtn-tag" :style="{ '--tag-bg': color(label) }">{{
+    label
+  }}</span>
 </template>
