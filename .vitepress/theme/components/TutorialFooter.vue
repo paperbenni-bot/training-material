@@ -131,6 +131,28 @@ const bibtex = computed(() => {
   note = "[Online; accessed ${today.toDateString()}]"
 }`
 })
+// Component-generated <pre> bypasses VitePress's markdown-fence copy
+// button, so provide the standard copy affordance explicitly.
+const bibtexCopied = ref(false)
+let bibtexCopyTimer: ReturnType<typeof setTimeout> | undefined
+async function copyBibtex() {
+  const text = bibtex.value
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    ta.remove()
+  }
+  bibtexCopied.value = true
+  clearTimeout(bibtexCopyTimer)
+  bibtexCopyTimer = setTimeout(() => (bibtexCopied.value = false), 2000)
+}
 const topicRefs = computed(() => gtn.topics[adminTopic.value]?.has_references)
 
 const adminTopic = computed(() => {
@@ -699,7 +721,21 @@ const feedbackEntryId = computed(() => {
       </ol>
       <details class="gtn-bibtex">
         <summary><i class="fa-solid fa-circle-info" aria-hidden="true"></i> BibTeX</summary>
-        <pre><code>{{ bibtex }}</code></pre>
+        <div class="language-bibtex gtn-codewrap">
+          <pre><code>{{ bibtex }}</code></pre>
+          <button
+            type="button"
+            class="gtn-copy-btn"
+            :aria-label="bibtexCopied ? 'Copied' : 'Copy BibTeX to clipboard'"
+            @click.stop="copyBibtex"
+          >
+            <i
+              :class="bibtexCopied ? 'fa-solid fa-check' : 'fa-solid fa-copy'"
+              aria-hidden="true"
+            ></i>
+            {{ bibtexCopied ? 'Copied' : 'Copy' }}
+          </button>
+        </div>
       </details>
       <p>
         <i class="fa-solid fa-trophy" aria-hidden="true"></i>

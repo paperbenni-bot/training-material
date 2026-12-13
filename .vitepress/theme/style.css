@@ -380,9 +380,44 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 .gtn-funder-badge > span { min-width: 0; }
 .gtn-funder-badge img { width: 44px; height: 44px; object-fit: contain; }
 .gtn-funder-statement { display: block; color: var(--vp-c-text-2); font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
-.gtn-bibtex pre { overflow-x: auto; }
+/* BibTeX collapsible: standard code-block look (VP tokens) + copy
+   button. Component-generated content bypasses VitePress's markdown
+   fence enhancements, so mirror them here instead of a bare <pre>. */
+.gtn-bibtex {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: var(--vp-code-block-bg);
+  margin: 0.75rem 0;
+}
 /* Citation toggle was a 24px single-line row on touch screens. */
-.gtn-bibtex summary { min-height: 2.5rem; padding-block: 0.5rem; }
+.gtn-bibtex summary {
+  min-height: 2.5rem; padding-block: 0.5rem; padding-inline: 1rem;
+  cursor: pointer; font-weight: 600;
+}
+.gtn-codewrap { position: relative; }
+.gtn-bibtex pre {
+  position: static;
+  overflow-x: auto;
+  margin: 0;
+  padding: 1rem;
+  background: transparent;
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.875rem;
+  line-height: 1.7;
+  user-select: text;
+}
+.gtn-bibtex code { user-select: text; }
+.gtn-copy-btn {
+  position: absolute; top: 0.5rem; right: 0.5rem; z-index: 1;
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  padding: 0.3rem 0.6rem; font-size: 0.75rem; line-height: 1.4;
+  color: var(--vp-c-text-2);
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider); border-radius: 6px;
+  cursor: pointer; opacity: 0.85;
+}
+.gtn-copy-btn:hover { opacity: 1; color: var(--vp-c-text-1); border-color: var(--vp-c-brand-1); }
+.gtn-copy-btn:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; opacity: 1; }
 .gtn-note { color: var(--vp-c-text-2); font-size: 0.9em; }
 
 .gtn-contrib-cards {
