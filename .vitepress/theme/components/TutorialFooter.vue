@@ -5,7 +5,7 @@ import { useData } from 'vitepress'
 import gtn from '../../.generated/gtn-data.json'
 import ContributorChip from './ContributorChip.vue'
 import FeedbackEmbed from './FeedbackEmbed.vue'
-import { fmHtml, hallOfFameLink } from '../utils'
+import { fmHtml, hallOfFameLink, fmtRange } from '../utils'
 
 const { frontmatter, page } = useData()
 const fm = computed(() => frontmatter.value as Record<string, any>)
@@ -196,6 +196,180 @@ const ratingSummary = computed(() => {
     if (r && r.total > 0) return r
   }
   return null
+})
+
+// Feedback responses detail (scan: feedbackResponsesByPath),
+// mirroring tutorial_hands_on.html's #feedback-responses block:
+// a per-star histogram (get_rating_histogram_chart) plus recent
+// free-text entries with pro/con (get_recent_feedbacks: entries
+// with text, newest first, capped at 20). The scan shape is
+// tolerated flexibly: the value may be {histogram, entries} (with
+// responses/feedbacks/recent aliases), a bare entries array, or
+// entries grouped by month; histogram counts may be a
+// star->count map or [star, count] / {star, count} pairs.
+// Absent -> aggregate-only (ratingSummary above); no rating and
+// no responses at all -> the section hides entirely (the header
+// Rating link hides in that case too, as it keys off the rating).
+type FeedbackEntry = { date: string; rating?: number; pro?: string; con?: string }
+const normFeedbackEntry = (e: any, fallbackDate?: string): FeedbackEntry | null => {
+  if (!e || typeof e !== 'object') return null
+  const pro = typeof e.pro === 'string' && e.pro.trim() ? e.pro.trim() : undefined
+  const con = typeof e.con === 'string' && e.con.trim() ? e.con.trim() : undefined
+  if (!pro && !con) return null
+  const r = Number(e.rating ?? e.stars ?? e.star)
+  return {
+    date: String(e.date ?? e.f_date ?? fallbackDate ?? '').slice(0, 10),
+    rating: Number.isFinite(r) && r >= 1 && r <= 5 ? Math.round(r) : undefined,
+    pro,
+    con,
+  }
+}
+const feedbackData = computed(() => {
+  const byPath: any = (gtn as any).feedbackResponsesByPath || {}
+  const lang = fm.value.lang ? String(fm.value.lang) : ''
+  const matId =
+    adminTopic.value && pageSlug.value ? `${adminTopic.value}/${pageSlug.value}` : ''
+  const candidates = [
+    relPathFooter.value,
+    `${dirPath.value}tutorial.md`,
+    `${dirPath.value}slides.html`,
+    ...(lang && lang.toLowerCase() !== 'en'
+      ? [
+          `${dirPath.value}tutorial_${lang.toUpperCase()}.md`,
+          `${dirPath.value}slides_${lang.toUpperCase()}.html`,
+        ]
+      : []),
+    matId,
+    lang && matId ? `${matId}:${lang}` : '',
+  ].filter(Boolean)
+  let raw: any
+  for (const c of candidates) {
+    if (byPath[c] != null) {
+      raw = byPath[c]
+      break
+    }
+  }
+  if (!raw) return null
+  const rawIsArray = Array.isArray(raw)
+  const entriesRaw: any = rawIsArray
+    ? raw
+    : raw.entries ?? raw.responses ?? raw.feedbacks ?? raw.recent ?? raw.recentFeedbacks ?? raw.items ?? raw.feedback
+  let entries: FeedbackEntry[] = []
+  if (Array.isArray(entriesRaw)) {
+    entries = entriesRaw.map((e: any) => normFeedbackEntry(e)).filter(Boolean) as FeedbackEntry[]
+  } else if (entriesRaw && typeof entriesRaw === 'object') {
+    entries = Object.entries<any>(entriesRaw).flatMap(([k, v]) =>
+      Array.isArray(v) ? (v.map((e: any) => normFeedbackEntry(e, k)).filter(Boolean) as FeedbackEntry[]) : [],
+    )
+  }
+  const histRaw: any = rawIsArray
+    ? null
+    : raw.histogram ?? raw.counts ?? raw.ratingCounts ?? raw.stars ?? raw.histogramme
+  const counts = new Map<number, number>()
+  const addCount = (star: any, count: any) => {
+    const s = Number(star)
+    const c = Number(count)
+    if (Number.isFinite(s) && Number.isFinite(c) && s >= 1 && s <= 5 && c > 0)
+      counts.set(s, (counts.get(s) || 0) + c)
+  }
+  if (Array.isArray(histRaw)) {
+    for (const h of histRaw) {
+      if (Array.isArray(h)) addCount(h[0], h[1])
+      else if (h && typeof h === 'object') addCount(h.star ?? h.stars ?? h.rating, h.count ?? h.n ?? h.value)
+    }
+  } else if (histRaw && typeof histRaw === 'object') {
+    for (const [k, v] of Object.entries(histRaw)) addCount(k, v)
+  } else if (rawIsArray) {
+    // Bare entries array = all feedbacks for this material, so the
+    // histogram can be derived from their ratings.
+    for (const e of entries) if (e.rating) addCount(e.rating, 1)
+  }
+  entries.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+  const histMax = Math.max(0, ...counts.values())
+  const histogram = [5, 4, 3, 2, 1]
+    .map((star) => ({ star, count: counts.get(star) || 0 }))
+    .filter((h) => h.count > 0)
+    .map((h) => ({ ...h, pct: histMax ? (h.count / histMax) * 100 : 0 }))
+  return { histogram, histMax, entries: entries.slice(0, 20) }
+})
+const hasFeedbackSection = computed(
+  () =>
+    !!ratingSummary.value ||
+    !!(feedbackData.value?.histogram.length || feedbackData.value?.entries.length),
+)
+const starsText = (n?: number) => (n ? '★'.repeat(Math.max(0, Math.min(5, n))) : '')
+
+// Upcoming events covering this tutorial (scan:
+// eventsForTutorial["<topic>/<slug>"]), mirroring
+// get_upcoming_events_for_this +
+// _includes/event-table.html (campaign="via-tutorial") in
+// tutorial_hands_on.html, placed right after the feedback
+// responses block as in the old layout. Event records may use
+// scan (dateStart/url) or Jekyll (date_start) field names.
+type TutorialEvent = {
+  title: string
+  href?: string
+  dateLabel: string
+  location?: string
+  description?: string
+  organisers: string[]
+}
+const tutorialEvents = computed((): TutorialEvent[] => {
+  const byKey: any = (gtn as any).eventsForTutorial || {}
+  const matId =
+    adminTopic.value && pageSlug.value ? `${adminTopic.value}/${pageSlug.value}` : ''
+  const raw =
+    (matId && byKey[matId]) || byKey[relPathFooter.value] || byKey[`${dirPath.value}tutorial.md`]
+  if (!Array.isArray(raw)) return []
+  // Old get_upcoming_events_for_this only returned upcoming
+  // events; the scan indexes every event with program tutorial
+  // refs, so filter to upcoming here (dateStart >= today).
+  const todayStr = new Date().toISOString().slice(0, 10)
+  const upcoming = raw.filter((e: any) => {
+    const ds = String(e?.dateStart || e?.date_start || e?.date || '').slice(0, 10)
+    return ds && ds >= todayStr
+  })
+  const out: TutorialEvent[] = []
+  for (const e of upcoming) {
+    if (!e || typeof e !== 'object') continue
+    const title = String(e.title || e.name || '').trim()
+    if (!title) continue
+    const rawHref =
+      (typeof e.external === 'string' && e.external) || e.url || e.href || e.link || ''
+    let href = rawHref ? String(rawHref) : ''
+    if (href && !/^https?:\/\//.test(href) && href.startsWith('/'))
+      href = href.startsWith('/training-material') ? href : '/training-material' + href
+    if (href)
+      href += `${href.includes('?') ? '&' : '?'}utm_source=gtn&utm_medium=event-table&utm_campaign=via-tutorial`
+    const locRaw = e.location ?? e.event_location
+    const location =
+      typeof locRaw === 'string'
+        ? locRaw
+        : locRaw && typeof locRaw === 'object'
+          ? [locRaw.name, locRaw.address].filter(Boolean).join(', ') || undefined
+          : undefined
+    const orgRaw =
+      e.contributions?.organisers ??
+      e.contributions?.organizers ??
+      e.organisers ??
+      e.organizers ??
+      []
+    const organisers = (Array.isArray(orgRaw) ? orgRaw : [orgRaw])
+      .map((x: any) => String(typeof x === 'object' ? x?.userid ?? x?.id ?? '' : x).trim())
+      .filter(Boolean)
+    out.push({
+      title,
+      href: href || undefined,
+      dateLabel: fmtRange(
+        e.dateStart || e.date_start || e.date || e.startDate || e.start,
+        e.dateEnd || e.date_end || e.endDate || e.end,
+      ),
+      location,
+      description: e.description ? String(e.description) : undefined,
+      organisers,
+    })
+  }
+  return out
 })
 
 // Series box for the "contributing" topic tutorials, mirroring the
@@ -417,10 +591,11 @@ const feedbackEntryId = computed(() => {
     </section>
 
     <!-- Anchor target for the header Rating link (#feedback-responses).
-         Aggregate only for now: per-star histogram and free-text
-         responses need feedbackResponsesByPath from the scan
-         (metadata/feedback2.yaml entries) — see audit report. -->
-    <section id="feedback-responses" class="gtn-footer-sec">
+         Histogram + recent free-text entries come from the scan's
+         feedbackResponsesByPath when present; aggregate-only
+         (ratingsByPath) otherwise; hidden entirely when neither
+         rating nor responses exist for this tutorial. -->
+    <section v-if="hasFeedbackSection" id="feedback-responses" class="gtn-footer-sec">
       <details>
         <summary><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Feedback responses</summary>
         <p v-if="ratingSummary">
@@ -428,11 +603,59 @@ const feedbackEntryId = computed(() => {
           Rating: {{ ratingSummary.average.toFixed(1) }}
           ({{ ratingSummary.recent }} recent ratings, {{ ratingSummary.total }} all time)
         </p>
-        <p v-else>
-          No feedback has been received yet for this training. Be the first one by filling in
-          the feedback form above.
-        </p>
+        <div
+          v-if="feedbackData?.histogram.length"
+          class="gtn-bars gtn-feedback-histogram"
+          role="img"
+          :aria-label="`Rating histogram: ${feedbackData.histogram.map((h) => `${h.star} stars: ${h.count}`).join(', ')}`"
+        >
+          <div v-for="h in feedbackData.histogram" :key="h.star" class="gtn-bar-row">
+            <span class="gtn-bar-label">
+              <span aria-hidden="true">{{ starsText(h.star) }}</span>
+              <span class="gtn-sr-only">{{ h.star }} stars</span>
+            </span>
+            <div class="gtn-bar-track">
+              <div class="gtn-bar-fill" :style="{ width: `${h.pct}%` }" />
+            </div>
+            <span>{{ h.count }}</span>
+          </div>
+        </div>
+        <div v-if="feedbackData?.entries.length" class="gtn-feedback-entries">
+          <div v-for="(e, i) in feedbackData.entries" :key="i" class="gtn-feedback-entry">
+            <p class="gtn-list-sub">
+              <span v-if="e.date">{{ e.date }}</span>
+              <template v-if="e.rating"> · <span aria-hidden="true">{{ starsText(e.rating) }}</span> ({{ e.rating }}/5)</template>
+            </p>
+            <p v-if="e.pro"><strong>Liked:</strong> {{ e.pro }}</p>
+            <p v-if="e.con"><strong>Disliked:</strong> {{ e.con }}</p>
+          </div>
+        </div>
       </details>
+    </section>
+
+    <section v-if="tutorialEvents.length" id="upcoming-events" class="gtn-footer-sec">
+      <div class="gtn-box gtn-box-agenda">
+        <div class="gtn-box-title">
+          <i class="fa-solid fa-calendar" aria-hidden="true"></i>
+          <span>Upcoming events which cover this topic</span>
+        </div>
+        <div class="gtn-box-body">
+          <p>Want to learn more with a live instructor? Check out these upcoming events:</p>
+          <ul class="gtn-event-list">
+            <li v-for="(ev, i) in tutorialEvents" :key="i">
+              <a v-if="ev.href" :href="ev.href" target="_blank" rel="noopener">{{ ev.title }}</a>
+              <span v-else>{{ ev.title }}</span>
+              <span v-if="ev.dateLabel" class="gtn-list-sub"> — {{ ev.dateLabel }}</span>
+              <div v-if="ev.location || ev.organisers.length" class="gtn-list-sub">
+                <span v-if="ev.location">{{ ev.location }}</span>
+                <template v-if="ev.location && ev.organisers.length"> · </template>
+                <ContributorChip v-for="id in ev.organisers" :key="id" :id="id" small />
+              </div>
+              <p v-if="ev.description" class="gtn-list-desc">{{ ev.description }}</p>
+            </li>
+          </ul>
+        </div>
+      </div>
     </section>
 
     <section v-if="contributingSeries.length" class="gtn-footer-sec">
@@ -503,3 +726,15 @@ const feedbackEntryId = computed(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.gtn-sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0; padding: 0; margin: -1px;
+}
+.gtn-feedback-histogram { margin-top: 0.5rem; }
+.gtn-feedback-entry { border-top: 1px solid var(--vp-c-divider); padding-top: 0.5rem; margin-top: 0.75rem; }
+.gtn-feedback-entry p { margin: 0.2rem 0; }
+.gtn-event-list li { margin: 0.5rem 0; }
+.gtn-event-list li p { margin: 0.2rem 0; }
+</style>

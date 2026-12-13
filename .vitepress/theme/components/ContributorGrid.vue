@@ -85,13 +85,46 @@ const people = computed(() =>
     .sort((a: any, b: any) => b.count - a.count || a.name.localeCompare(b.name)),
 )
 
+// Card linking for people: the scan's hasPage flag (contributor
+// record, when emitted) wins; otherwise keep the count>0 rule
+// (a hall-of-fame page link only when they have tutorials).
+const personHasPage = (p: any): boolean => {
+  if (typeof p?.hasPage === 'boolean') return p.hasPage
+  const rec: any = (gtn.contributors as any)?.[p?.id]
+  if (typeof rec?.hasPage === 'boolean') return rec.hasPage
+  return (p?.count || 0) > 0
+}
+
 // Organisations + funders heroes from the old hall-of-fame layout.
-// The scan merges GRANTS.yaml + ORGANISATIONS.yaml into one funders
-// list (no kind field), so they render under a single heading until
-// the scan splits them (see audit report spec).
+// When the scan tags funders with kind ('grant' | 'organisation'),
+// split into separate Funders / Organisations sections (old page
+// order); funders without a known kind fall back to the Funders
+// section, and with no kind data at all the merged single section
+// renders as before.
 const funders = computed(() =>
   ((gtn as any).funders || []).filter((f: any) => f && (f.name || f.id)),
 )
+const funderKind = (f: any): 'grant' | 'organisation' | '' => {
+  const k = String(f?.kind || f?.type || '').toLowerCase()
+  if (k.includes('grant') || k.includes('fund')) return 'grant'
+  if (k.includes('org')) return 'organisation'
+  return ''
+}
+const funderSections = computed(() => {
+  const grants = funders.value.filter((f: any) => funderKind(f) === 'grant')
+  const orgs = funders.value.filter((f: any) => funderKind(f) === 'organisation')
+  const unknown = funders.value.filter((f: any) => !funderKind(f))
+  if (!grants.length && !orgs.length) {
+    return funders.value.length
+      ? [{ key: 'merged', title: 'Contributing Organizations & Funders', items: funders.value }]
+      : []
+  }
+  const sections: { key: string; title: string; items: any[] }[] = []
+  if (orgs.length) sections.push({ key: 'organisations', title: 'Organisations', items: orgs })
+  const grantItems = [...grants, ...unknown]
+  if (grantItems.length) sections.push({ key: 'funders', title: 'Funders', items: grantItems })
+  return sections
+})
 </script>
 
 <template>
@@ -110,11 +143,11 @@ const funders = computed(() =>
     <div v-if="hasMap" ref="mapEl" class="gtn-contrib-map" aria-label="Map of contributors"></div>
     <div v-if="people.length" class="gtn-contrib-cards">
       <component
-        :is="p.count ? 'a' : 'div'"
+        :is="personHasPage(p) ? 'a' : 'div'"
         v-for="p in people"
         :key="p.id"
         class="gtn-contrib-card"
-        :href="p.count ? `/training-material/hall-of-fame/${p.id}/` : undefined"
+        :href="personHasPage(p) ? `/training-material/hall-of-fame/${p.id}/` : undefined"
       >
         <img v-if="p.avatarUrl" :src="p.avatarUrl" :alt="p.name" loading="lazy" />
         <span class="gtn-contrib-name">{{ p.name }}</span>
@@ -122,12 +155,12 @@ const funders = computed(() =>
       </component>
     </div>
 
-    <template v-if="funders.length">
-      <h2>Contributing Organizations &amp; Funders</h2>
+    <template v-for="section in funderSections" :key="section.key">
+      <h2>{{ section.title }}</h2>
       <div class="gtn-contrib-cards">
         <component
           :is="f.url ? 'a' : 'div'"
-          v-for="f in funders"
+          v-for="f in section.items"
           :key="f.id"
           class="gtn-contrib-card"
           :href="f.url || undefined"

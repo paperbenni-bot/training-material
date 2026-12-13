@@ -111,7 +111,14 @@ const translations = computed(() =>
   })),
 )
 
-const topic = computed(() => gtn.topics[fm.value.topic_name])
+// fm.topic_name is absent on many tutorials; fall back to the
+// topics/<name>/ path segment (same derivation as lite above) so
+// the servers block resolves its topic.
+const topic = computed(() => {
+  const parts = page.value.relativePath.replace(/\\/g, '/').split('/')
+  const name = fm.value.topic_name || (parts[0] === 'topics' ? parts[1] : '')
+  return name ? gtn.topics[name] : undefined
+})
 const showServers = computed(
   () => topic.value && (topic.value.type === 'use' || topic.value.type === 'basics' || topic.value.docker_image),
 )
@@ -119,14 +126,86 @@ const showServers = computed(
 // (a Docker image line and/or at least one server); otherwise it would
 // show its summary above an empty list.
 const hasServerContent = computed(
-  () => !!topic.value?.docker_image || !!(gtn.servers && gtn.servers.length),
+  () =>
+    !!topic.value?.docker_image ||
+    !!(gtn.servers && gtn.servers.length) ||
+    !!supportedServers.value,
 )
 // Input/answer histories and recordings are authored frontmatter
 // (input_histories/answer_histories/recordings/slide_recordings),
 // rendered as dropdowns by _includes/resource-*.html in the old
 // layout's Supporting Materials list. Tours are NOT frontmatter —
-// the Jekyll topic filter derives them from tours/*.yaml on disk,
-// which the scan does not emit yet (see audit report spec).
+// the Jekyll topic filter derives them from tours/*.yaml on disk;
+// the scan emits them as lite.tours (array, or boolean fallback),
+// and the button links to the tours/ tree on GitHub like
+// _includes/resource-tours.html. Guarded: absent field = no button.
+const hasTours = computed(() => {
+  const t = (lite.value as any)?.tours
+  return Array.isArray(t) ? t.length > 0 : !!t
+})
+const toursUrl = computed(() => {
+  const topicName = (lite.value as any)?.topic || fm.value.topic_name || ''
+  const slug =
+    (lite.value as any)?.slug || dirPath.value.replace(/\/$/, '').split('/').pop() || ''
+  return topicName && slug
+    ? `https://github.com/galaxyproject/training-material/tree/main/topics/${topicName}/tutorials/${slug}/tours/`
+    : ''
+})
+
+// Exactness-aware supported servers (scan: supportedServersByPath,
+// keyed by repo-relative page path), mirroring
+// _includes/instance-dropdown.html: exact matches are "Known
+// Working" (✅ precise tool versions, plus ⭐️ for UseGalaxy.*
+// servers), inexact matches are "Possibly Working". The scan
+// shape mirrors Ruby's Supported.calculate: {exact, inexact} of
+// {name, url, usegalaxy}; known/possiblyWorking aliases and flat
+// arrays are tolerated. Absent/empty -> flat gtn.servers list.
+type ServerEntry = { name: string; url?: string; usegalaxy: boolean }
+const normServer = (s: any): ServerEntry | null => {
+  if (!s) return null
+  if (typeof s === 'string')
+    return { name: s, url: /^https?:\/\//.test(s) ? s : undefined, usegalaxy: false }
+  const url = s.url ? String(s.url) : undefined
+  const name = String(s.name || s.human || url || '').trim()
+  if (!name && !url) return null
+  const ug = s.usegalaxy ?? s.useGalaxy ?? s.use_galaxy
+  return { name: name || url!, url, usegalaxy: ug === true || ug === 'true' }
+}
+const normServerList = (v: any): ServerEntry[] =>
+  (Array.isArray(v) ? v : []).map(normServer).filter(Boolean) as ServerEntry[]
+const supportedServers = computed(() => {
+  const byPath = (gtn as any).supportedServersByPath || {}
+  const rel = page.value.relativePath.replace(/\\/g, '/')
+  const lang = fm.value.lang ? String(fm.value.lang) : ''
+  const candidates = [
+    rel,
+    `${dirPath.value}tutorial.md`,
+    `${dirPath.value}slides.html`,
+    ...(lang && lang.toLowerCase() !== 'en'
+      ? [`${dirPath.value}tutorial_${lang.toUpperCase()}.md`, `${dirPath.value}slides_${lang.toUpperCase()}.html`]
+      : []),
+  ]
+  let raw: any
+  for (const c of candidates) {
+    if (byPath[c]) {
+      raw = byPath[c]
+      break
+    }
+  }
+  if (!raw) raw = (lite.value as any)?.supportedServers || (lite.value as any)?.supported_servers
+  if (!raw) return null
+  let exact = normServerList(raw.exact ?? raw.known ?? raw.knownWorking ?? raw.known_working)
+  let inexact = normServerList(
+    raw.inexact ?? raw.possibly ?? raw.possiblyWorking ?? raw.possibly_working,
+  )
+  if (!exact.length && !inexact.length && Array.isArray(raw)) exact = normServerList(raw)
+  if (!exact.length && !inexact.length && Array.isArray(raw.servers))
+    exact = normServerList(raw.servers)
+  if (!exact.length && !inexact.length) return null
+  return { exact, inexact }
+})
+const exactUseGalaxy = computed(() => supportedServers.value?.exact.filter((s) => s.usegalaxy) || [])
+const exactOther = computed(() => supportedServers.value?.exact.filter((s) => !s.usegalaxy) || [])
 type HistoryEntry = { label: string; history: string; date?: string }
 const normHistories = (v: any): HistoryEntry[] =>
   (Array.isArray(v) ? v : [])
@@ -184,6 +263,7 @@ const hasSupport = computed(
     inputHistories.value.length > 0 ||
     answerHistories.value.length > 0 ||
     hasRecordings.value ||
+    hasTours.value ||
     !!(fm.value.gtn_workflows && fm.value.gtn_workflows.length),
 )
 const revisionUrl = computed(
@@ -388,13 +468,51 @@ const rating = computed(() => {
             <a :href="lite?.workflowLinks?.[i] || `/training-material/${dirPath}workflows/${w}`" target="_blank" rel="noopener" download>{{ w.replace(/\.ga$/, '') }}</a><span v-if="i < fm.gtn_workflows.length - 1"> · </span>
           </template>
         </span>
+        <a
+          v-if="hasTours && toursUrl"
+          class="gtn-btn gtn-btn-alt"
+          :href="toursUrl"
+          target="_blank"
+          rel="noopener"
+          title="Galaxy interactive tour"
+        >
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Tours
+        </a>
       </span>
       <details v-if="showServers && hasServerContent" class="gtn-servers">
-        <summary><i class="fa-solid fa-server" aria-hidden="true"></i> Run this tutorial in Galaxy</summary>
+        <summary>
+          <i class="fa-solid fa-server" aria-hidden="true"></i>
+          {{ supportedServers ? 'Available on these Galaxies' : 'Run this tutorial in Galaxy' }}
+        </summary>
         <p v-if="topic?.docker_image">
           Docker image: <code>{{ topic.docker_image }}</code>
         </p>
-        <ul>
+        <template v-if="supportedServers">
+          <div v-if="supportedServers.exact.length" class="gtn-servers-group">
+            <strong>Known Working</strong>
+            <ul>
+              <li v-for="(s, i) in [...exactUseGalaxy, ...exactOther]" :key="`${s.url || s.name}-${i}`">
+                <a v-if="s.url" :href="s.url" target="_blank" rel="noopener">{{ s.name }}</a>
+                <span v-else>{{ s.name }}</span>
+                <abbr title="This instance supports the precise tool versions used in this tutorial">✅</abbr>
+                <abbr
+                  v-if="s.usegalaxy"
+                  title="This is a UseGalaxy.* server which meets minimum requirements for a public Galaxy"
+                >⭐️</abbr>
+              </li>
+            </ul>
+          </div>
+          <div v-if="supportedServers.inexact.length" class="gtn-servers-group">
+            <strong>Possibly Working</strong>
+            <ul>
+              <li v-for="(s, i) in supportedServers.inexact" :key="`${s.url || s.name}-${i}`">
+                <a v-if="s.url" :href="s.url" target="_blank" rel="noopener">{{ s.name }}</a>
+                <span v-else>{{ s.name }}</span>
+              </li>
+            </ul>
+          </div>
+        </template>
+        <ul v-else>
           <li v-for="s in gtn.servers" :key="s.url">
             <a :href="s.url" target="_blank" rel="noopener">{{ s.name }}</a>
           </li>
@@ -436,3 +554,9 @@ const rating = computed(() => {
     </p>
   </div>
 </template>
+
+<style scoped>
+.gtn-servers-group { margin-top: 0.4rem; }
+.gtn-servers-group ul { margin-top: 0.2rem; }
+.gtn-servers-group abbr { text-decoration: none; }
+</style>
