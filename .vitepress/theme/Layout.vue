@@ -17,7 +17,6 @@ import PathwayHeader from './components/PathwayHeader.vue'
 import PathwaySections from './components/PathwaySections.vue'
 import NewsPostHeader from './components/NewsPostHeader.vue'
 import NewsRecent from './components/NewsRecent.vue'
-import ExperiencesStories from './components/ExperiencesStories.vue'
 import RichFooter from './components/RichFooter.vue'
 
 const { Layout } = DefaultTheme
@@ -29,11 +28,8 @@ const gl = computed(() => String((frontmatter.value as any).gtn_layout || (front
 const isTutorial = computed(
   () => gl.value === 'tutorial_hands_on' || gl.value === 'tutorial' || gl.value === 'testing_tutorial',
 )
-// Experiences listing tutorial: authored body gathers
-// training_philosophy stories (see ExperiencesStories.vue).
-const isExperiences = computed(
-  () => page.value.relativePath.replace(/\\/g, '/') === 'topics/teaching/tutorials/experiences/tutorial.md',
-)
+// Experiences listing tutorial: stories render via the plugin
+// transform's <ExperiencesStories /> injection (plugins/gtn/index.ts).
 const isHallOfFame = computed(() => gl.value === 'hall-of-fame')
 const isEvent = computed(() => gl.value.startsWith('event'))
 const isFaq = computed(() => gl.value === 'faq' || gl.value === 'faq-page')
@@ -222,7 +218,6 @@ watch(
     </template>
 
     <template v-if="isTutorial" #doc-after>
-      <ExperiencesStories v-if="isExperiences" variant="layout" />
       <TutorialFooter />
     </template>
     <template v-else-if="isPathway" #doc-after>

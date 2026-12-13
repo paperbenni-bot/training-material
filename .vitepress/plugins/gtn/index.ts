@@ -654,12 +654,28 @@ const pubOfGen = (ctx: GenCtx, rel: string): string =>
   ctx.gitCache.pub.get(rel) || ctx.data.gitDates?.[rel]?.pub || ''
 const modOfGen = (ctx: GenCtx, rel: string): string =>
   ctx.gitCache.mod.get(rel) || ctx.data.gitDates?.[rel]?.mod || ''
+// Full-datetime ("YYYY-MM-DD HH:MM:SS +0000") variants for emissions
+// that mirror Ruby Time#to_s (api material pub_date/mod_date): prefer
+// the scan's pubDt/modDt, falling back to the date-only helpers.
+const pubDtOfGen = (ctx: GenCtx, rel: string): string => {
+  const dt = ctx.data.gitDates?.[rel]?.pubDt
+  if (dt) return dt
+  const y = pubOfGen(ctx, rel)
+  return y ? spaceDateGen(y) : ''
+}
+const modDtOfGen = (ctx: GenCtx, rel: string): string => {
+  const dt = ctx.data.gitDates?.[rel]?.modDt
+  if (dt) return dt
+  const y = modOfGen(ctx, rel)
+  return y ? spaceDateGen(y) : ''
+}
 const epochOfYmd = (ymd: string): number => {
-  const t = Date.parse(`${ymd}T00:00:00Z`)
+  const t = Date.parse(`${String(ymd).slice(0, 10)}T00:00:00Z`)
   return Number.isFinite(t) ? Math.floor(t / 1000) : 0
 }
 const rfc3339Gen = (ymd: string): string => `${ymd}T00:00:00+00:00`
-const spaceDateGen = (ymd: string): string => `${ymd} 00:00:00 +0000`
+const spaceDateGen = (ymd: string): string =>
+  /^\d{4}-\d{2}-\d{2} \d{2}:/.test(ymd) ? ymd : `${ymd} 00:00:00 +0000`
 const MONTHS_GEN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const MONTHS_LONG_GEN = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -675,6 +691,791 @@ const fmtDayGen = (ymd: string): string => {
 }
 const slugifyGen = (s: string): string =>
   s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+
+/* =====================================================================
+ * Material JSON-LD (mirrors _plugins/jekyll-jsonld.rb
+ * generate_material_jsonld L678-L1153 + to_jsonld L664, the person/org/
+ * funder/grant generators L111-L245, _plugins/gtn/mod.rb git-time
+ * caches, _plugins/gtn/contributors.rb funding/author helpers and
+ * _plugins/jekyll-topic-filter.rb resolve_material tool/workflow
+ * collation). Used for tutorial_hands_on pages (config.mts
+ * transformHead) and slides decks (buildSlidesDeck, mirroring
+ * _layouts/base_slides.html). Returns the JSON text Ruby's
+ * JSON.pretty_generate would emit (compact here); '"{}"' when the
+ * topic is nil (Ruby returns the string '{}' -> JSON "\"{}\"").
+ * ===================================================================== */
+const MATLD_GTN_ORG: Record<string, any> = {
+  '@type': 'Organization',
+  'http://purl.org/dc/terms/conformsTo': {
+    '@id': 'https://bioschemas.org/profiles/Organization/0.3-DRAFT',
+    '@type': 'CreativeWork',
+  },
+  id: 'https://training.galaxyproject.org',
+  email: 'galaxytrainingnetwork@gmail.com',
+  name: 'Galaxy Training Network',
+  description:
+    'An organization providing a collection of tutorials developed and maintained by the worldwide Galaxy community',
+  legalName: 'Galaxy Training Network',
+  alternateName: 'GTN',
+  url: 'https://training.galaxyproject.org',
+  logo: 'https://training.galaxyproject.org/training-material/assets/images/GTNLogo1000.png',
+  keywords: ['galaxy', 'bioinformatics', 'training', 'fair', 'accessible'],
+  status: 'active',
+  foundingDate: '2015-06-29',
+}
+const MATLD_A11Y: Record<string, any> = {
+  accessMode: ['textual', 'visual'],
+  accessModeSufficient: ['textual', 'visual'],
+  accessibilityControl: ['fullKeyboardControl', 'fullMouseControl'],
+  accessibilityFeature: ['alternativeText', 'tableOfContents'],
+  accessibilitySummary:
+    'The text aims to be as accessible as possible. Image descriptions will vary per tutorial, from images being completely inaccessible, to images with good descriptions for non-visual users.',
+}
+const MATLD_EDU_ROLES: Record<string, string> = {
+  use: 'Students',
+  'admin-dev': 'Galaxy Administrators',
+  basics: 'Students',
+  'data-science': 'Data-Science Students',
+  instructors: 'Instructors',
+}
+const MATLD_EDU_LEVEL: Record<string, string> = {
+  Introductory: 'Beginner',
+  Intermediate: 'Intermediate',
+  Advanced: 'Advanced',
+}
+const MATLD_LANG: Record<string, string> = { en: 'English', es: 'Español', fr: 'Français' }
+const hasOwnMat = (o: any, k: string): boolean =>
+  !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k)
+const rubyTruthyMat = (v: any): boolean => v !== undefined && v !== null && v !== false
+const arrMat = (v: any): any[] => (v == null ? [] : Array.isArray(v) ? v : [v])
+
+interface MatLdCtx {
+  root: string
+  topicMap: Map<string, any>
+  contributorsRaw: Record<string, any>
+  orgsRaw: Record<string, any>
+  grantsRaw: Record<string, any>
+  shortRev: Map<string, string>
+  toolMeta: Record<string, any> | null
+  pubTime: Map<string, number>
+  modTime: Map<string, number>
+  modCount: Map<string, number>
+  cfg: Record<string, any>
+  reviewersByPath: Record<string, string[]>
+  fileCache: Map<string, { fm: Record<string, any>; body: string }>
+}
+const matLdCache = new Map<string, MatLdCtx>()
+
+function matLdFreshestCache(root: string, prefix: string): string {
+  let best: string | null = null
+  let bestTs = -1
+  try {
+    for (const n of fs.readdirSync(path.join(root, 'metadata'))) {
+      if (!n.startsWith(prefix + '-') || !n.endsWith('.txt')) continue
+      let ts = 0
+      try {
+        const head = fs.readFileSync(path.join(root, 'metadata', n), 'utf8').slice(0, 64)
+        ts = Number((head.match(/GTN_GTN:(\d+)/) || [])[1] || 0)
+      } catch {}
+      if (ts > bestTs) {
+        bestTs = ts
+        best = n
+      }
+    }
+  } catch {}
+  return best ? path.join(root, 'metadata', best) : ''
+}
+
+function matLdBlocks(text: string): { date: number; lines: string[] }[] {
+  const out: { date: number; lines: string[] }[] = []
+  for (const block of text.split('GTN_GTN:')) {
+    const parts = block.split('\n\n')
+    if (parts.length <= 1) continue
+    const date = parseInt(parts[0].trim(), 10) || 0
+    out.push({ date, lines: parts[1].split('\n') })
+  }
+  return out
+}
+
+function matLdCtxOf(root: string): MatLdCtx {
+  const key = path.resolve(root)
+  const cached = matLdCache.get(key)
+  if (cached) return cached
+  const topicMap = new Map<string, any>()
+  try {
+    for (const n of fs.readdirSync(path.join(root, 'metadata')).sort()) {
+      if (!/\.(yaml|yml)$/.test(n)) continue
+      try {
+        const y = parseYamlTolerant(fs.readFileSync(path.join(root, 'metadata', n), 'utf8'))
+        if (y && typeof y === 'object' && (y as any).name && (y as any).title)
+          topicMap.set(n.replace(/\.(yaml|yml)$/, ''), y)
+      } catch {}
+    }
+  } catch {}
+  const shortRev = new Map<string, string>()
+  try {
+    const sl = loadYamlTop(root, 'metadata/shortlinks.yaml') || {}
+    for (const [k, v] of Object.entries<any>(sl.id || {})) shortRev.set(String(v), String(k))
+  } catch {}
+  let toolMeta: Record<string, any> | null = null
+  try {
+    toolMeta = JSON.parse(fs.readFileSync(path.join(root, 'metadata/tool-meta.json'), 'utf8'))
+  } catch {}
+  const pubTime = new Map<string, number>()
+  const renames = new Map<string, string>()
+  const chase = (p: string, depth = 0): string => {
+    if (!renames.has(p)) return p
+    if (depth > 10) return p
+    return chase(renames.get(p)!, depth + 1)
+  }
+  try {
+    const f = matLdFreshestCache(root, 'git-pub')
+    if (f)
+      for (const { date, lines } of matLdBlocks(fs.readFileSync(f, 'utf8'))) {
+        for (const line of lines) {
+          if (!line) continue
+          if (/\.(png|json|_ga|jpg)/.test(line)) continue
+          const fields = line.split('\t')
+          const type = fields[0]
+          if (type === 'A' && fields[1] !== undefined) pubTime.set(chase(fields[1]), date)
+          else if (type && type[0] === 'R' && fields[1] !== undefined && fields[2] !== undefined)
+            renames.set(fields[1], fields[2])
+        }
+      }
+  } catch {}
+  const modTime = new Map<string, number>()
+  const modCount = new Map<string, number>()
+  try {
+    const f = matLdFreshestCache(root, 'git-mod')
+    if (f)
+      for (const { date, lines } of matLdBlocks(fs.readFileSync(f, 'utf8'))) {
+        for (const line of lines) {
+          if (!line) continue
+          if (!modTime.has(line)) modTime.set(line, date)
+          modCount.set(line, (modCount.get(line) || 0) + 1)
+        }
+      }
+  } catch {}
+  const ctx: MatLdCtx = {
+    root,
+    topicMap,
+    contributorsRaw: loadYamlTop(root, 'CONTRIBUTORS.yaml') || {},
+    orgsRaw: loadYamlTop(root, 'ORGANISATIONS.yaml') || {},
+    grantsRaw: loadYamlTop(root, 'GRANTS.yaml') || {},
+    shortRev,
+    toolMeta,
+    pubTime,
+    modTime,
+    modCount,
+    cfg: loadYamlTop(root, '_config.yml') || {},
+    reviewersByPath: matLdReviewersByPath(root, chase),
+    fileCache: new Map(),
+  }
+  matLdCache.set(key, ctx)
+  return ctx
+}
+
+/** Reviewers per path (author-page.rb post_read hook L206-L249):
+ *  metadata/github.yml PRs in FILE order (Ruby Psych preserves it;
+ *  JS object key order would sort the numeric PR keys ascending), each
+ *  PR's reviewers canonicalized against CONTRIBUTORS.yaml logins,
+ *  uniq'd, github-actions rejected, appended per file (md/html paths,
+ *  rename-chased) preserving first-seen order. */
+function matLdReviewersByPath(
+  root: string,
+  chase: (p: string) => string,
+): Record<string, string[]> {
+  const eff: Record<string, string[]> = {}
+  try {
+    const text = fs.readFileSync(path.join(root, 'metadata/github.yml'), 'utf8')
+    const byLower = new Map<string, string>()
+    try {
+      const raw = loadYamlTop(root, 'CONTRIBUTORS.yaml') || {}
+      for (const k of Object.keys(raw)) byLower.set(k.toLowerCase(), k)
+    } catch {}
+    const starts: number[] = []
+    const lineRe = /^(\d+):[ \t]*$/gm
+    let m: RegExpExecArray | null
+    while ((m = lineRe.exec(text))) starts.push(m.index)
+    for (let bi = 0; bi < starts.length; bi++) {
+      const blockText = text.slice(starts[bi], bi + 1 < starts.length ? starts[bi + 1] : text.length)
+      if (!blockText.includes('reviews:') || !/\.(md|html)["']?\s*$/m.test(blockText)) continue
+      const body = blockText
+        .slice(blockText.indexOf('\n') + 1)
+        .split('\n')
+        .map((l) => (l.startsWith('  ') ? l.slice(2) : l))
+        .join('\n')
+      let pr: any
+      try {
+        pr = parseYamlTolerant(body)
+      } catch {
+        continue
+      }
+      const reviewers: string[] = []
+      for (const rev of Array.isArray(pr?.reviews) ? pr.reviews : []) {
+        const login = rev?.author?.login ? String(rev.author.login) : ''
+        if (!login) continue
+        const canon = byLower.get(login.toLowerCase()) || login
+        if (!reviewers.includes(canon)) reviewers.push(canon)
+      }
+      const kept = reviewers.filter((r) => r !== 'github-actions')
+      if (!kept.length) continue
+      for (const f of Array.isArray(pr?.files) ? pr.files : []) {
+        const p = f?.path ? String(f.path) : ''
+        if (!/.(md|html)$/.test(p)) continue
+        const arr = (eff[chase(p)] ||= [])
+        for (const r of kept) if (!arr.includes(r)) arr.push(r)
+      }
+    }
+  } catch {}
+  return eff
+}
+
+function matLdFmtTime(unix: number): string {
+  const d = new Date(unix * 1000)
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())} +0000`
+}
+function matLdObtainTime(ctx: MatLdCtx, times: Map<string, number>, relSlash: string): string {
+  const hit = times.get(relSlash)
+  if (hit !== undefined) return matLdFmtTime(hit)
+  try {
+    return matLdFmtTime(Math.floor(fs.statSync(path.join(ctx.root, relSlash)).mtimeMs / 1000))
+  } catch {
+    return matLdFmtTime(0)
+  }
+}
+function matLdParseFile(
+  ctx: MatLdCtx,
+  relSlash: string,
+): { fm: Record<string, any>; body: string } {
+  const hit = ctx.fileCache.get(relSlash)
+  if (hit) return hit
+  let out = { fm: {} as Record<string, any>, body: '' }
+  try {
+    const parsed = parseFrontmatter(
+      dedupeFrontmatter(fs.readFileSync(path.join(ctx.root, relSlash), 'utf8')),
+    )
+    out = { fm: parsed.fm || {}, body: parsed.body || '' }
+  } catch {}
+  ctx.fileCache.set(relSlash, out)
+  return out
+}
+function matLdFetchRaw(ctx: MatLdCtx, id: string): any {
+  if (hasOwnMat(ctx.contributorsRaw, id)) return ctx.contributorsRaw[id] || {}
+  if (hasOwnMat(ctx.orgsRaw, id)) return ctx.orgsRaw[id] || {}
+  if (hasOwnMat(ctx.grantsRaw, id)) return ctx.grantsRaw[id] || {}
+  return { name: id }
+}
+function matLdFetchName(ctx: MatLdCtx, id: string): any {
+  const raw = matLdFetchRaw(ctx, id)
+  return hasOwnMat(raw, 'name') ? (raw.name ?? null) : id
+}
+function matLdOrg(ctx: MatLdCtx, id: string, raw: any): Record<string, any> {
+  const org: Record<string, any> = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    'http://purl.org/dc/terms/conformsTo': {
+      '@id': 'https://bioschemas.org/profiles/Organization/0.3-DRAFT',
+      '@type': 'CreativeWork',
+    },
+    id: `${GTN_SITE}/hall-of-fame/${id}/`,
+    name: matLdFetchName(ctx, id),
+    description: 'An organization supporting the Galaxy Training Network',
+  }
+  if (raw && hasOwnMat(raw, 'url') && rubyTruthyMat(raw.url)) org.url = raw.url
+  return org
+}
+function matLdFunder(ctx: MatLdCtx, id: string, raw: any): Record<string, any> {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    'http://purl.org/dc/terms/conformsTo': {
+      '@id': 'https://bioschemas.org/profiles/Organization/0.3-DRAFT',
+      '@type': 'CreativeWork',
+    },
+    name: matLdFetchName(ctx, id),
+    description: hasOwnMat(raw, 'funding_statement')
+      ? (raw.funding_statement ?? null)
+      : 'An organization supporting the Galaxy Training Network',
+    url: hasOwnMat(raw, 'url') ? (raw.url ?? null) : `${GTN_SITE}/hall-of-fame/${id}/`,
+    logo: hasOwnMat(raw, 'avatar') ? (raw.avatar ?? null) : `https://github.com/${id}.png`,
+  }
+}
+function matLdFundingUrl(raw: any): any {
+  if (!raw || !hasOwnMat(raw, 'funding_database')) return raw?.funding_id ?? null
+  const fid = raw.funding_id
+  switch (String(raw.funding_database)) {
+    case 'cordis':
+      return `https://cordis.europa.eu/project/id/${fid}`
+    case 'erasmusplus':
+      return `https://erasmus-plus.ec.europa.eu/projects/search/details/${fid}`
+    case 'ukri':
+      return `https://gtr.ukri.org/projects?ref=${fid}`
+    case 'highergov':
+      return `https://www.highergov.com/contract/${fid}/`
+    case 'dfg':
+      return `https://gepris-extern.dfg.de/gepris/projekt/${fid}?language=en`
+    case 'anr':
+      return `https://anr.fr/${fid}`
+    default:
+      return 'ERROR'
+  }
+}
+function matLdGrant(ctx: MatLdCtx, id: string, raw: any): Record<string, any> {
+  const fu = matLdFundingUrl(raw)
+  const grant: Record<string, any> = {
+    '@context': 'https://schema.org',
+    '@type': 'Grant',
+    identifier: raw?.funding_id ?? null,
+    url: fu !== null && fu !== undefined && fu !== false ? fu : (raw?.url ?? null),
+    funder: matLdFunder(ctx, id, raw),
+  }
+  if (hasOwnMat(raw, 'start_date')) grant.startDate = raw.start_date ?? null
+  if (hasOwnMat(raw, 'end_date')) grant.endDate = raw.end_date ?? null
+  return grant
+}
+function matLdPerson(ctx: MatLdCtx, id: string, contributor: any): Record<string, any> {
+  const affRaw = matLdFetchRaw(ctx, id)
+  const affils: string[] = Array.isArray(affRaw?.affiliations)
+    ? genIdsOf(affRaw.affiliations)
+    : []
+  const person: Record<string, any> = {
+    '@context': 'https://schema.org',
+    '@type': 'Person',
+    'http://purl.org/dc/terms/conformsTo': {
+      '@id': 'https://bioschemas.org/profiles/Person/0.3-DRAFT',
+      '@type': 'CreativeWork',
+    },
+    url: `${GTN_SITE}/hall-of-fame/${id}/`,
+    mainEntityOfPage: `${GTN_SITE}/hall-of-fame/${id}/`,
+    name: matLdFetchName(ctx, id),
+    image: `https://avatars.githubusercontent.com/${id}`,
+    description:
+      contributor == null
+        ? 'A contributor to the GTN project.'
+        : hasOwnMat(contributor, 'bio')
+          ? (contributor.bio ?? null)
+          : 'A contributor to the GTN project.',
+    memberOf: [MATLD_GTN_ORG, ...affils.map((o) => matLdOrg(ctx, o, matLdFetchRaw(ctx, o)))],
+  }
+  if (contributor != null && hasOwnMat(contributor, 'orcid') && rubyTruthyMat(contributor.orcid)) {
+    const orc = `https://orcid.org/${contributor.orcid}`
+    person.identifier = orc
+    person['@id'] = orc
+  }
+  return person
+}
+function matLdToPfo(ctx: MatLdCtx, id: string): Record<string, any> {
+  if (hasOwnMat(ctx.contributorsRaw, id)) return matLdPerson(ctx, id, matLdFetchRaw(ctx, id))
+  if (hasOwnMat(ctx.grantsRaw, id)) return matLdGrant(ctx, id, matLdFetchRaw(ctx, id))
+  return matLdOrg(ctx, id, matLdFetchRaw(ctx, id))
+}
+function matLdYmdValue(v: any): any {
+  if (v instanceof Date) return v.toISOString().slice(0, 10)
+  return v ?? null
+}
+
+export function materialJsonLdString(root: string, relSlashIn: string): string {
+  const ctx = matLdCtxOf(root)
+  const relSlash = relSlashIn.split(path.sep).join('/').replace(/^\.\//, '')
+  const parts = relSlash.split('/')
+  const annotated = parts[0] === 'topics' && parts[2] === 'tutorials' && parts.length >= 5
+  if (!annotated) return '"{}"'
+  const topicName = parts[1]
+  const slug = parts[3]
+  const topicRaw = ctx.topicMap.get(topicName)
+  if (!topicRaw) return '"{}"'
+  const { fm, body } = matLdParseFile(ctx, relSlash)
+  // Production reviewer ingestion (_plugins/author-page.rb post_read
+  // hook): GitHub PR reviewers of this file join contributions.reviewing
+  // (old-style `contributors:` pages are upgraded to contributions:
+  // {authorship, reviewing} and the contributors key deleted) for
+  // tutorial/slides layouts. The scan precomputes reviewersByPath from
+  // metadata/github.yml; mirror the hook's mutation on an fm copy.
+  let fmEff = fm
+  {
+    const reviewers = ctx.reviewersByPath[relSlash] || []
+    const layoutGate = [
+      'tutorial_hands_on',
+      'base_slides',
+      'introduction_slides',
+      'tutorial_slides',
+    ].includes(String(fm.layout || ''))
+    if (layoutGate && reviewers.length) {
+      fmEff = { ...fm }
+      if (hasOwnMat(fm, 'contributors')) {
+        fmEff.contributions = { authorship: fm.contributors, reviewing: [...reviewers] }
+        delete fmEff.contributors
+      } else if (hasOwnMat(fm, 'contributions') && fm.contributions && typeof fm.contributions === 'object') {
+        const contrib: Record<string, any> = { ...fm.contributions }
+        const merged: string[] = []
+        for (const id of [
+          ...genIdsOf(contrib.reviewing),
+          ...reviewers,
+        ])
+          if (!merged.includes(id)) merged.push(id)
+        contrib.reviewing = merged
+        fmEff.contributions = contrib
+      }
+    }
+  }
+  const fileName = parts[parts.length - 1]
+  const pageUrl = '/' + relSlash.replace(/\.md$/, '.html')
+  const dirSlash = `/topics/${topicName}/tutorials/${slug}/`
+  const topicDesc: Record<string, any> = {
+    '@type': 'CreativeWork',
+    name: String(topicRaw.title ?? ''),
+    description: String(topicRaw.summary ?? ''),
+    url: `${GTN_SITE}/topics/${topicRaw.name ?? ''}/`,
+  }
+  const urlPrefix =
+    typeof ctx.cfg.url === 'string' && typeof ctx.cfg.baseurl === 'string'
+      ? `${ctx.cfg.url}${ctx.cfg.baseurl}`
+      : GTN_SITE
+  const typeStr =
+    hasOwnMat(fm, 'type') && fm.type != null ? String(fm.type) : ''
+  const data: Record<string, any> = {
+    '@context': 'http://schema.org',
+    '@type': 'LearningResource',
+    'http://purl.org/dc/terms/conformsTo': {
+      '@id': 'https://bioschemas.org/profiles/TrainingMaterial/1.0-RELEASE',
+      '@type': 'CreativeWork',
+    },
+    audience: {
+      '@type': 'EducationalAudience',
+      educationalRole:
+        topicRaw.type != null && hasOwnMat(MATLD_EDU_ROLES, String(topicRaw.type))
+          ? MATLD_EDU_ROLES[String(topicRaw.type)]
+          : null,
+    },
+    citation: [
+      {
+        '@type': 'CreativeWork',
+        name: 'Galaxy Training: A Powerful Framework for Teaching!',
+        url: 'https://doi.org/10.1371/journal.pcbi.1010752',
+      },
+      {
+        '@type': 'CreativeWork',
+        name: 'Community-Driven Data Analysis Training for Biology',
+        url: 'https://doi.org/10.1016/j.cels.2018.05.012',
+      },
+    ],
+    discussionUrl: hasOwnMat(ctx.cfg, 'gitter_url') ? (ctx.cfg.gitter_url ?? null) : null,
+    headline: String(fm.title ?? ''),
+    interactivityType: 'mixed',
+    isAccessibleForFree: true,
+    isFamilyFriendly: true,
+    license: 'https://spdx.org/licenses/CC-BY-4.0.html',
+    producer: MATLD_GTN_ORG,
+    provider: MATLD_GTN_ORG,
+    sourceOrganization: MATLD_GTN_ORG,
+    workTranslation: [],
+    creativeWorkStatus: rubyTruthyMat(fm.draft) ? 'Draft' : 'Active',
+  }
+  data.dateModified = matLdObtainTime(ctx, ctx.modTime, relSlash)
+  data.datePublished = matLdObtainTime(ctx, ctx.pubTime, relSlash)
+  if (hasOwnMat(fm, 'copyright')) data.copyrightNotice = matLdYmdValue(fm.copyright)
+  else data.copyrightHolder = MATLD_GTN_ORG
+  const allFunding: string[] =
+    fmEff.contributions && hasOwnMat(fmEff.contributions, 'funding')
+      ? genIdsOf(fmEff.contributions.funding)
+      : []
+  data.funder = allFunding
+    .filter((x) => !hasOwnMat(ctx.grantsRaw, x))
+    .map((x) => matLdToPfo(ctx, x))
+  data.funding = allFunding
+    .filter((x) => hasOwnMat(ctx.grantsRaw, x))
+    .map((x) => matLdToPfo(ctx, x))
+  data.identifier = `https://gxy.io/GTN:${ctx.shortRev.get(pageUrl) ?? ''}`
+  Object.assign(data, MATLD_A11Y)
+  data.isPartOf = topicDesc
+  const strippedBody = body.trim()
+  let abstract: string | null = strippedBody === '' ? null : strippedBody.split('\n')[0]
+  if (abstract !== null) {
+    const ghRepo =
+      hasOwnMat(ctx.cfg, 'github_repository') && ctx.cfg.github_repository != null
+        ? String(ctx.cfg.github_repository)
+        : 'https://example.com'
+    abstract = abstract
+      .replace(/\{\{\s*site\.baseurl\s*\}\}/g, urlPrefix)
+      .replace(/\[{{\s*site\.url\s*}}/g, '[' + urlPrefix)
+      .replace(/{% link (topics[^%]*).md %}/g, urlPrefix + '$1.html')
+      .replace(/{% link (topics[^%]*).html %}/g, urlPrefix + '$1.html')
+      .replace(/\s*\(?{%\s*cite [^}]+\s*%}\)?/g, '')
+      .split('{{ site.github_repository }}')
+      .join(ghRepo)
+      .replace(/{% snippet ([^%]*) %}/g, '')
+      .replace(/{% include ([^%]*) %}/g, '')
+  }
+  data.abstract = abstract
+  const description: string[] = [`## Abstract\n\n${abstract ?? ''}\n\n`]
+  const inNameBranch = fileName === 'tutorial.md' || fileName === 'slides.html'
+  // Collated actual material (resolve_material): smallest tutorial*.md
+  // page wins, else smallest slides*.html.
+  const dirRel = `topics/${topicName}/tutorials/${slug}`
+  let dirEntries: string[] = []
+  try {
+    dirEntries = fs.readdirSync(path.join(ctx.root, dirRel)).sort()
+  } catch {}
+  const tutFiles = dirEntries.filter((f) => /^tutorial.*\.md$/.test(f))
+  const sliFiles = dirEntries.filter((f) => /^slides.*\.html$/.test(f))
+  const actualRel = tutFiles.length
+    ? `${dirRel}/${tutFiles[0]}`
+    : sliFiles.length
+      ? `${dirRel}/${sliFiles[0]}`
+      : relSlash
+  const actual = matLdParseFile(ctx, actualRel)
+  const actualFm = actual.fm
+  if (inNameBranch) {
+    if (fileName === 'tutorial.md') {
+      data.learningResourceType = 'e-learning'
+      description.push(
+        '## About This Material\n\nThis is a Hands-on Tutorial from the GTN which is usable either for individual self-study, or as a teaching material in a classroom.\n\n',
+      )
+    } else {
+      data.learningResourceType = 'slides'
+    }
+    data.name = fm.title ?? null
+    data.url = `${GTN_SITE}${pageUrl}`
+    data.version = ctx.modCount.get(relSlash) || 0
+    if (hasOwnMat(fm, 'time_estimation') && fm.time_estimation != null)
+      data.timeRequired = `PT${String(fm.time_estimation).toUpperCase()}`
+    if (
+      hasOwnMat(fm, 'questions') &&
+      fm.questions != null &&
+      Array.isArray(fm.questions) &&
+      fm.questions.length > 0
+    ) {
+      const qs = fm.questions.map((x: any) => (x == null ? '' : String(x))).join('\n - ')
+      description.push(`## Questions this ${typeStr} will address\n\n - ${qs}\n\n`)
+    }
+    if (
+      hasOwnMat(fm, 'objectives') &&
+      fm.objectives != null &&
+      Array.isArray(fm.objectives) &&
+      fm.objectives.length > 0
+    ) {
+      const objectives = fm.objectives
+        .map((x: any) => `- ${x == null ? '' : String(x)}`)
+        .join('\n')
+      description.push(`## Learning Objectives\n\n${objectives}\n\n`)
+      data.teaches = objectives
+    }
+    if (
+      hasOwnMat(fm, 'keypoints') &&
+      fm.keypoints != null &&
+      Array.isArray(fm.keypoints) &&
+      fm.keypoints.length > 0
+    ) {
+      const kps = fm.keypoints.map((x: any) => (x == null ? '' : String(x))).join('\n - ')
+      description.push(`## Key Points\n\n - ${kps}\n\n`)
+    }
+    data.keywords = [topicRaw.title ?? null, ...arrMat(fm.tags)]
+  }
+  const mentions: any[] = []
+  let wfFiles: string[] = []
+  try {
+    wfFiles = fs
+      .readdirSync(path.join(ctx.root, dirRel, 'workflows'))
+      .filter((f) => f.endsWith('.ga'))
+      .sort()
+  } catch {}
+  if (wfFiles.length)
+    mentions.push({
+      '@type': 'Thing',
+      url: `${GTN_SITE}${dirSlash}workflows/`,
+      name: 'Associated Workflows',
+    })
+  if (hasOwnMat(actualFm, 'notebook')) {
+    const nb: any = actualFm.notebook
+    const nbLang = nb && typeof nb === 'object' ? nb.language : undefined
+    if (nbLang !== 'r') {
+      const nbUrl = `${GTN_SITE}${dirSlash}${topicName}-${slug}.ipynb`
+      mentions.push({ '@type': 'Thing', url: nbUrl, name: 'Jupyter Notebook (with Solutions)' })
+      mentions.push({
+        '@type': 'Thing',
+        url: nbUrl.replace(/\.ipynb$/, '-course.ipynb'),
+        name: 'Jupyter Notebook (without Solutions)',
+      })
+    } else {
+      mentions.push({
+        '@type': 'Thing',
+        url: `${GTN_SITE}${dirSlash}${topicName}-${slug}.Rmd`,
+        name: 'Quarto/RMarkdown Notebook',
+      })
+      mentions.push({
+        '@type': 'Thing',
+        url: 'https://bio.tools/tool/rstudio',
+        name: 'RStudio',
+      })
+    }
+  }
+  const handsOn = hasOwnMat(actualFm, 'hands_on') ? actualFm.hands_on : tutFiles.length > 0
+  const toolSet = new Set<string>()
+  if (rubyTruthyMat(handsOn))
+    for (const m of actual.body.matchAll(/\{% tool \[[^\]]*\]\(([^)]*)\)\s*%\}/g)) {
+      const id = m[1].trim()
+      if (id) toolSet.add(id)
+    }
+  for (const wf of wfFiles) {
+    try {
+      extractWorkflowToolsGen(
+        JSON.parse(fs.readFileSync(path.join(ctx.root, dirRel, 'workflows', wf), 'utf8')),
+        toolSet,
+      )
+    } catch {}
+  }
+  const sortedTools = [...toolSet].sort()
+  let usesTools = false
+  if (ctx.toolMeta)
+    for (const tool of sortedTools) {
+      const meta = ctx.toolMeta[tool]
+      if (meta == null) continue
+      const bt = meta['bio.tools']
+      if (bt != null && String(bt).length > 0)
+        mentions.push({
+          '@type': 'Thing',
+          url: `https://bio.tools/tool/${bt}`,
+          name: hasOwnMat(meta, 'bio.tools_name') ? meta['bio.tools_name'] : meta.name,
+        })
+      usesTools = true
+    }
+  if (usesTools)
+    mentions.push({ '@type': 'Thing', url: 'https://bio.tools/tool/galaxy', name: 'Galaxy' })
+  if (
+    hasOwnMat(actualFm, 'zenodo_link') &&
+    actualFm.zenodo_link != null &&
+    String(actualFm.zenodo_link).length > 0
+  )
+    mentions.push({
+      '@type': 'Thing',
+      url: String(actualFm.zenodo_link),
+      name: 'Associated Training Datasets',
+    })
+  data.description = description.join('\n')
+  if (hasOwnMat(fm, 'lang'))
+    data.inLanguage = {
+      '@type': 'Language',
+      name: hasOwnMat(MATLD_LANG, String(fm.lang)) ? MATLD_LANG[String(fm.lang)] : null,
+      alternateName: fm.lang ?? null,
+    }
+  else data.inLanguage = { '@type': 'Language', name: 'English', alternateName: 'en' }
+  const reqs: any[] = [
+    ...(hasOwnMat(topicRaw, 'requirements') ? arrMat(topicRaw.requirements) : []),
+    ...(hasOwnMat(fm, 'requirements') ? arrMat(fm.requirements) : []),
+  ]
+  if (reqs.length) {
+    const courses: any[] = []
+    const titleOf = (rel: string): string => {
+      const t = matLdParseFile(ctx, rel).fm.title
+      return t == null ? '' : String(t)
+    }
+    for (const req of reqs) {
+      const reqType = req && typeof req === 'object' ? req.type : undefined
+      if (reqType === 'internal') {
+        const reqTopic = req.topic_name ?? ''
+        if (hasOwnMat(req, 'tutorials')) {
+          for (const tuto of arrMat(req.tutorials)) {
+            const tdir = `topics/${reqTopic}/tutorials/${tuto}`
+            const sliPath = `${tdir}/slides.html`
+            if (fs.existsSync(path.join(ctx.root, sliPath))) {
+              const st = titleOf(sliPath)
+              courses.push({
+                '@context': 'http://schema.org',
+                '@type': 'LearningResource',
+                url: `${GTN_SITE}/topics/${reqTopic}/tutorials/${tuto}/slides.html`,
+                name: st,
+                description: `Slides for '${st}' tutorial`,
+                learningResourceType: 'slides',
+                interactivityType: 'expositive',
+                provider: MATLD_GTN_ORG,
+              })
+            }
+            const tutPath = `${tdir}/tutorial.md`
+            if (fs.existsSync(path.join(ctx.root, tutPath))) {
+              const tt = titleOf(tutPath)
+              courses.push({
+                '@context': 'http://schema.org',
+                '@type': 'LearningResource',
+                url: `${GTN_SITE}/topics/${reqTopic}/tutorials/${tuto}/tutorial.html`,
+                name: tt,
+                description: `Hands-on for '${tt}' tutorial`,
+                learningResourceType: 'e-learning',
+                interactivityType: 'expositive',
+                provider: MATLD_GTN_ORG,
+              })
+            }
+          }
+        } else {
+          const tt = String(ctx.topicMap.get(String(reqTopic))?.title ?? '')
+          courses.push({
+            '@context': 'http://schema.org',
+            '@type': 'LearningResource',
+            url: `${GTN_SITE}/topics/${reqTopic}/`,
+            name: tt,
+            description: tt,
+            provider: MATLD_GTN_ORG,
+          })
+        }
+      } else if (reqType === 'external') {
+        courses.push({
+          '@type': 'CreativeWork',
+          url: String(req.link ?? ''),
+          name: String(req.title ?? ''),
+        })
+      } else {
+        courses.push(req && typeof req === 'object' ? String(req.title ?? '') : '')
+      }
+    }
+    const seenCr = new Set<string>()
+    data.competencyRequired = courses.filter((c) => {
+      const k = JSON.stringify(c)
+      if (seenCr.has(k)) return false
+      seenCr.add(k)
+      return true
+    })
+  }
+  if (hasOwnMat(fmEff, 'contributors') || hasOwnMat(fmEff, 'contributions')) {
+    const authorIds = hasOwnMat(fmEff, 'contributors')
+      ? genIdsOf(fmEff.contributors)
+      : genIdsOf(fmEff.contributions?.authorship)
+    data.author = authorIds.map((x) => matLdPerson(ctx, x, matLdFetchRaw(ctx, x)))
+  }
+  if (hasOwnMat(fmEff, 'contributions')) {
+    const nonAuthors: string[] = []
+    if (!hasOwnMat(fmEff, 'contributors'))
+      for (const [role, ids] of Object.entries<any>(fmEff.contributions || {})) {
+        if (role === 'authorship' || role === 'funding') continue
+        for (const id of genIdsOf(ids)) if (!nonAuthors.includes(id)) nonAuthors.push(id)
+      }
+    data.contributor = nonAuthors.map((x) =>
+      matLdPerson(ctx, x, hasOwnMat(ctx.contributorsRaw, x) ? ctx.contributorsRaw[x] : null),
+    )
+  }
+  const edamUnion: any[] = []
+  for (const term of [...arrMat(topicRaw.edam_ontology), ...arrMat(fm.edam_ontology)])
+    if (!edamUnion.includes(term)) edamUnion.push(term)
+  data.about = [
+    topicDesc,
+    ...edamUnion.map((term) => ({
+      '@type': 'DefinedTerm',
+      '@id': `http://edamontology.org/${term}`,
+      inDefinedTermSet: 'http://edamontology.org',
+      termCode: term,
+      url:
+        'https://bioportal.bioontology.org/ontologies/EDAM/?p=classes&conceptid=' +
+        `http%3A%2F%2Fedamontology.org%2F${term}`,
+    })),
+  ]
+  data.educationalLevel = hasOwnMat(fm, 'level')
+    ? hasOwnMat(MATLD_EDU_LEVEL, String(fm.level))
+      ? MATLD_EDU_LEVEL[String(fm.level)]
+      : null
+    : 'Beginner'
+  data.mentions = mentions
+  return JSON.stringify(data)
+}
 
 function minimalShellTop(title: string, body: string, extraScripts = '', opts?: { path?: string; description?: string; image?: string }): string {
   const headMeta = opts?.path
@@ -1155,6 +1956,12 @@ function buildMaterialsGen(ctx: GenCtx): { byTopic: Map<string, GenMaterial[]>; 
       const mods = resourceRels.map((r) => modOfGen(ctx, r)).filter(Boolean)
       const pub = pubs.length ? [...pubs].sort()[0] : ''
       const mod = mods.length ? [...mods].sort().at(-1)! : ''
+      // Full-datetime aggregates for obj.pub_date/mod_date below:
+      // Ruby takes min/max of the resource Times.
+      const pubDts = resourceRels.map((r) => pubDtOfGen(ctx, r)).filter(Boolean)
+      const modDts = resourceRels.map((r) => modDtOfGen(ctx, r)).filter(Boolean)
+      const pubDt = pubDts.length ? [...pubDts].sort()[0] : ''
+      const modDt = modDts.length ? [...modDts].sort().at(-1)! : ''
       const version = Math.max(0, ...resourceRels.map((r) => ctx.gitCache.modCount.get(r) || 0))
       let symlink: any = null
       try {
@@ -1208,8 +2015,8 @@ function buildMaterialsGen(ctx: GenCtx): { byTopic: Map<string, GenMaterial[]>; 
       obj.id = `${topic}/${slug}`
       if (!('hands_on' in obj)) obj.hands_on = hasTut
       if (!('slides' in obj)) obj.slides = hasSli
-      obj.mod_date = spaceDateGen(mod)
-      obj.pub_date = spaceDateGen(pub)
+      obj.mod_date = modDt || spaceDateGen(mod)
+      obj.pub_date = pubDt || spaceDateGen(pub)
       obj.version = version
       if (quiz) obj.quiz = quiz
       if (workflowApis.length) obj.workflows = workflowApis
@@ -1789,23 +2596,16 @@ function buildApiFilesGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen
   try {
     // gtn.bib: upstream serializes the BibTeX::Bibliography built from
     // every *.bib under topics/faqs/learning-pathways/news (scholar.rb
-    // discover_bib, with convert_latex). Raw concatenation preserves
-    // every entry verbatim (formatting/latex conversion differ).
+    // discover_bib, with convert_latex). serializeGlobalBib ports the
+    // bibtex-ruby parse -> parse_names/parse_months -> convert_latex ->
+    // to_s pipeline (see the BibTeX section above buildGeneratedFilesGen).
     const bibFiles = ['topics', 'faqs', 'learning-pathways', 'news'].flatMap((d) =>
       walkGenFiles(root, d, ['.bib']),
     )
-    const bibText = bibFiles
-      .map((f) => {
-        try {
-          const t = fs.readFileSync(path.join(root, f), 'utf8')
-          return t.endsWith('\n') ? t : t + '\n'
-        } catch {
-          return ''
-        }
-      })
-      .join('\n')
-    setGenFile(map, 'api/gtn.bib', bibText)
-  } catch {}
+    setGenFile(map, 'api/gtn.bib', serializeGlobalBib(root, bibFiles))
+  } catch (e) {
+    console.error('[gtn] api/gtn.bib generation failed', e)
+  }
   try {
     setGenFile(map, 'api/metrics', buildMetricsTextGen(ctx, mats, topTools))
   } catch (e) {
@@ -3224,6 +4024,764 @@ ${rows}
 /** Build every generated file (API, feeds, by-tool, shortlinks,
  *  social cards, search index, raw-template pages) as one map.
  *  Used by the copy plugin at build time and by the dev middleware. */
+/* =====================================================================
+ * BibTeX serialization for api/gtn.bib (mirrors _plugins/gtn/scholar.rb
+ * discover_bib + _plugins/api.rb L115: BibTeX.open -> convert_latex ->
+ * global Bibliography#to_s, bibtex-ruby 6.0.0 + latex-decode 0.4.0).
+ * Pipeline per entry: parse (lexer: brace/quote/number/name tokens,
+ * newlines collapsed, duplicate fields merged, cite keys registered
+ * with Ruby String#succ de-duplication), parse_names (author/editor/
+ * translator/director/producer/composer -> "Last, First" sort order),
+ * parse_months (month macros/symbols + appended month_numeric),
+ * convert_latex (LaTeX.decode per token / per name part), then global
+ * registration (succ again) + parse_names/parse_months again.
+ * File order is the sorted walk (upstream Find.find order is the
+ * checkout's readdir order); entry text is byte-identical per entry.
+ * ===================================================================== */
+interface BibTok {
+  sym: boolean
+  text: string
+}
+interface BibNameParts {
+  first: string | null
+  last: string | null
+  prefix: string | null
+  suffix: string | null
+}
+type BibFieldVal =
+  | { kind: 'tokens'; tokens: BibTok[] }
+  | { kind: 'names'; names: BibNameParts[] }
+interface BibEntryRec {
+  type: string
+  key: string
+  fields: Map<string, BibFieldVal>
+}
+const BIB_NAME_FIELDS = ['author', 'editor', 'translator', 'director', 'producer', 'composer']
+const BIB_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+const bibEscRe = (k: string): string => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const LATEX_ACCENTS: Record<string, string> = {
+  '`': '\u0300',
+  "'": '\u0301',
+  '^': '\u0302',
+  '~': '\u0303',
+  '=': '\u0304',
+  '.': '\u0307',
+  "''": '\u0308',
+  '"': '\u0308',
+}
+const LATEX_DIACRITICS: Record<string, string> = {
+  r: '\u030a',
+  H: '\u030b',
+  u: '\u0306',
+  v: '\u030c',
+  G: '\u030f',
+  M: '\u0322',
+  d: '\u0323',
+  c: '\u0327',
+  k: '\u0328',
+  b: '\u0331',
+  B: '\u0335',
+  t: '\u0361',
+  l: 'ł',
+  L: 'Ł',
+  o: 'ø',
+  O: 'Ø',
+  AA: 'Å',
+  aa: 'å',
+  AE: 'Æ',
+  ae: 'æ',
+}
+const LATEX_PUNCT: Record<string, string> = {
+  textendash: '–',
+  textemdash: '—',
+  textquoteleft: '‘',
+  textquoteright: '’',
+  quotesinglbase: '‚',
+  textquotedblleft: '“',
+  textquotedblright: '”',
+  quotedblbase: '„',
+  dag: '†',
+  ddag: '‡',
+  textbullet: '•',
+  dots: '…',
+  textperthousand: '‰',
+  textpertenthousand: '‱',
+  guilsinglleft: '‹',
+  guilsinglright: '›',
+  textreferencemark: '※',
+  textinterrobang: '‽',
+  textoverline: '‾',
+  langle: '⟨',
+  rangle: '⟩',
+  textasciicircum: '^',
+  textbackslash: '\\',
+  textasciitilde: '~',
+  textquotesingle: "'",
+  '-': '-',
+  '--': '–',
+  '---': '—',
+  '``': '“',
+  '`': '‘',
+  "''": '”',
+  "'": '’',
+}
+const LATEX_SYMBOLS: Record<string, string> = {
+  "textcolonmonetary": "₡", "textlira": "₤", "textnaira": "₦", "textwon": "₩", "textdong": "₫", "euro": "€",
+  "texteuro": "€", "textnumero": "№", "texttrademark": "™", "leftarrow": "←", "uparrow": "↑", "rightarrow": "→",
+  "downarrow": "↓", "leftrightarrow": "↔", "updownarrow": "↕", "leadsto": "↝", "rightleftharpoons": "⇌", "Rightarrow": "⇒",
+  "Leftrightarrow": "⇔", "forall": "∀", "complement": "∁", "partial": "∂", "exists": "∃", "nexists": "∄",
+  "set": "∅", "Delta": "∆", "nabla": "∇", "in": "∈", "notin": "∉", "ni": "∋",
+  "prod": "∏", "coprod": "∐", "sum": "∑", "mp": "∓", "dotplus": "∔", "setminus": "∖",
+  "ast": "∗", "circ": "∘", "bullet": "∙", "surd": "√", "propto": "∝", "infty": "∞",
+  "angle": "∠", "measuredangle": "∡", "sphericalangle": "∢", "mid": "∣", "nmid": "∤", "parallel": "∥",
+  "nparallel": "∦", "wedge": "∧", "vee": "∨", "cap": "∩", "cup": "∪", "int": "∫",
+  "iint": "∬", "iiint": "∭", "oint": "∮", "therefore": "∴", "because": "∵", "sim": "∼",
+  "backsim": "∽", "wr": "≀", "nsim": "≁", "simeq": "≃", "cong": "≅", "ncong": "≇",
+  "approx": "≈", "approxeq": "≊", "asymp": "≍", "Bumpeq": "≎", "bumpeq": "≏", "doteq": "≐",
+  "doteqdot": "≑", "fallingdotseq": "≒", "risingdotseq": "≓", "eqcirc": "≖", "circeq": "≗", "triangleq": "≜",
+  "neq": "≠", "equiv": "≡", "leq": "≤", "geq": "≥", "leqq": "≦", "geqq": "≧",
+  "lneqq": "≨", "gneqq": "≩", "ll": "≪", "gg": "≫", "between": "≬", "nless": "≮",
+  "ngtr": "≯", "nleq": "≰", "ngeq": "≱", "lesssim": "≲", "gtrsim": "≳", "lessgtr": "≶",
+  "gtrless": "≷", "prec": "≺", "succ": "≻", "preccurlyeq": "≼", "succcurlyeq": "≽", "precsim": "≾",
+  "succsim": "≿", "nprec": "⊀", "nsucc": "⊁", "subset": "⊂", "supset": "⊃", "subseteq": "⊆",
+  "supseteq": "⊇", "nsubseteq": "⊈", "nsupseteq": "⊉", "subsetneq": "⊊", "supsetneq": "⊋", "uplus": "⊎",
+  "sqsubset": "⊏", "sqsupset": "⊐", "sqsubseteq": "⊑", "sqsupseteq": "⊒", "sqcap": "⊓", "sqcup": "⊔",
+  "oplus": "⊕", "ominus": "⊖", "otimes": "⊗", "oslash": "⊘", "odot": "⊙", "circledcirc": "⊚",
+  "circledast": "⊛", "circleddash": "⊝", "boxplus": "⊞", "boxminus": "⊟", "boxtimes": "⊠", "boxdot": "⊡",
+  "vdash": "⊢", "dashv": "⊣", "top": "⊤", "bot": "⊥", "Vdash": "⊩", "Vvdash": "⊪",
+  "nVdash": "⊮", "lhd": "⊲", "rhd": "⊳", "unlhd": "⊴", "unrhd": "⊵", "multimap": "⊸",
+  "intercal": "⊺", "veebar": "⊻", "barwedge": "⊼", "bigwedge": "⋀", "bigvee": "⋁", "bigcap": "⋂",
+  "bigcup": "⋃", "diamond": "⋄", "cdot": "⋅", "star": "⋆", "divideontimes": "⋇", "bowtie": "⋈",
+  "ltimes": "⋉", "rtimes": "⋊", "leftthreetimes": "⋋", "rightthreetimes": "⋌", "backsimeq": "⋍", "curlyvee": "⋎",
+  "curlywedge": "⋏", "Subset": "⋐", "Supset": "⋑", "Cap": "⋒", "Cup": "⋓", "pitchfork": "⋔",
+  "lessdot": "⋖", "gtrdot": "⋗", "lll": "⋘", "ggg": "⋙", "lesseqgtr": "⋚", "gtreqless": "⋛",
+  "curlyeqprec": "⋞", "curlyeqsucc": "⋟", "lnsim": "⋦", "gnsim": "⋧", "precnsim": "⋨", "succnsim": "⋩",
+  "ntriangleleft": "⋪", "ntriangleright": "⋫", "ntrianglelefteq": "⋬", "ntrianglerighteq": "⋭", "vdots": "⋮", "cdots": "⋯",
+  "ddots": "⋱", "lceil": "⌈", "rceil": "⌉", "lfloor": "⌊", "rfloor": "⌋", "Box": "□",
+  "spadesuit": "♠", "heartsuit": "♡", "diamondsuit": "♢", "clubsuit": "♣", "flat": "♭", "natural": "♮",
+  "sharp": "♯", "tone5": "˥", "tone4": "˦", "tone3": "˧", "tone2": "˨", "tone1": "˩",
+  "ss": "ß", ",": " "
+}
+const LATEX_GREEK: Record<string, string> = {
+  "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "zeta": "ζ",
+  "eta": "η", "theta": "θ", "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ",
+  "nu": "ν", "xi": "ξ", "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ",
+  "phi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω", "Alpha": "Α", "Beta": "Β",
+  "Gamma": "Γ", "Delta": "Δ", "Epsilon": "Ε", "Zeta": "Ζ", "Eta": "Η", "Theta": "Θ",
+  "Iota": "Ι", "Kappa": "Κ", "Lambda": "Λ", "Mu": "Μ", "Nu": "Ν", "Xi": "Ξ",
+  "Rho": "Ρ", "Sigma": "Σ", "Tau": "Τ", "Upsilon": "Υ", "Phi": "Φ", "Chi": "Χ",
+  "Psi": "Ψ", "Omega": "Ω"
+}
+function bibDecodePatterns(
+  s: string,
+  patterns: RegExp[],
+  map: Record<string, string>,
+): string {
+  // Mirrors the Ruby Decoder block [$2, map[$1], $3].compact.join (Ruby
+  // $2/$3 are nil for unmatched/absent groups). JS replace callbacks
+  // pass (match, ...groups, offset, string): stop at the numeric
+  // offset so short patterns do not leak offset/string into $2/$3.
+  for (const p of patterns)
+    s = s.replace(p, (_m, ...rest) => {
+      const cut = rest.findIndex((x) => typeof x === 'number')
+      const groups = cut < 0 ? rest : rest.slice(0, cut)
+      const [g1, g2, g3] = groups
+      return [g2, map[g1], g3].filter((x) => x !== undefined && x !== null).join('')
+    })
+  return s
+}
+function latexDecodeBib(input: string): string {
+  let s = input
+  // Decode::Base.normalize
+  s = s.replace(/\\(?:i|j)\b/g, (m) => (m === '\\i' ? 'ı' : 'ȷ'))
+  s = s.replace(/(\\[a-zA-Z]+)\\(\s+)/g, (_m, g1, g2) => `${g1}{}${g2}`)
+  s = s.replace(/([^{]\\\w)([;,.:%])/g, (_m, g1, g2) => `${g1}{}${g2}`)
+  s = s.replace(
+    /(\\[^\sij&#${}_~%])\s+(\p{L}+)(?![\p{L}\p{M}0-9_])/giu,
+    (_m, g1, g2) => `${g1}{${g2}}`,
+  )
+  s = s.replace(/(^|[^\\])~/g, (_m, g1) => `${g1}\u00a0`)
+  // Maths.decode! (no ritex/math_ml in the site bundle: inner text kept)
+  s = s.replace(/\$([^\$]+)\$/g, '$1')
+  // Accents
+  const accKeys = Object.keys(LATEX_ACCENTS).map(bibEscRe).join('|')
+  s = bibDecodePatterns(
+    s,
+    [
+      new RegExp(`\\\\(${accKeys})\\{(\\p{L}\\p{M}*)\\}`, 'gu'),
+      new RegExp(`\\\\(${accKeys})(\\p{L}\\p{M}*)`, 'gu'),
+    ],
+    LATEX_ACCENTS,
+  )
+  // Diacritics
+  const diaMacroKeys = ['r', 'H', 'u', 'v', 'G', 'M', 'd', 'c', 'k', 'b', 'B', 't']
+    .map(bibEscRe)
+    .join('|')
+  s = bibDecodePatterns(
+    s,
+    [
+      new RegExp(`\\\\(${diaMacroKeys})\\{(\\p{L}\\p{M}*)(\\p{L}*)\\}`, 'gu'),
+      /\\(o|O|l|L|aa|AA|ae|AE)\b/g,
+    ],
+    LATEX_DIACRITICS,
+  )
+  // Punctuation
+  const punctMacroKeys = [
+    'textendash', 'textemdash', 'textquoteleft', 'textquoteright', 'quotesinglbase',
+    'textquotedblleft', 'textquotedblright', 'quotedblbase', 'dag', 'ddag', 'textbullet',
+    'dots', 'textperthousand', 'textpertenthousand', 'guilsinglleft', 'guilsinglright',
+    'textreferencemark', 'textinterrobang', 'textoverline', 'langle', 'rangle',
+    'textasciicircum', 'textbackslash', 'textasciitilde', 'textquotesingle',
+  ]
+    .map(bibEscRe)
+    .join('|')
+  s = bibDecodePatterns(
+    s,
+    [
+      new RegExp(`\\\\(${punctMacroKeys})(?:\\{\\}|\\s+|\\b|$)`, 'gu'),
+      /(-+|`{1,2}|'{1,2})/g,
+      /()\\([$%;#_&])(\{\})?/g,
+      /()\\(~)\{\}/g,
+      /()\\( )/g,
+    ],
+    LATEX_PUNCT,
+  )
+  // Symbols + Greek
+  s = bibDecodePatterns(
+    s,
+    [
+      new RegExp(
+        `\\\\(${Object.keys(LATEX_SYMBOLS).map(bibEscRe).join('|')})(?:\\{\\}|\\s+|\\b)`,
+        'gu',
+      ),
+    ],
+    LATEX_SYMBOLS,
+  )
+  s = bibDecodePatterns(
+    s,
+    [
+      new RegExp(
+        `\\\\(${Object.keys(LATEX_GREEK).map(bibEscRe).join('|')})(?:\\{\\}|\\s+|\\b)`,
+        'gu',
+      ),
+    ],
+    LATEX_GREEK,
+  )
+  // Decode::Base.strip_braces
+  s = s.replace(/(^|[^\\])([{}]+)/g, '$1').replace(/\\(\{|\})/g, '$1')
+  return s.normalize('NFC')
+}
+
+function bibSucc(s0: string): string {
+  const chars = [...s0]
+  const isAlnum = (c: string) => /[0-9A-Za-z]/.test(c)
+  let i = chars.length - 1
+  while (i >= 0 && !isAlnum(chars[i])) i--
+  if (i < 0) return s0
+  while (i >= 0) {
+    const c = chars[i]
+    if (c >= '0' && c <= '9') {
+      if (c < '9') {
+        chars[i] = String.fromCharCode(c.charCodeAt(0) + 1)
+        return chars.join('')
+      }
+      chars[i] = '0'
+      i--
+      if (i < 0 || !isAlnum(chars[i])) {
+        chars.splice(i + 1, 0, '1')
+        return chars.join('')
+      }
+    } else if (c === 'z' || c === 'Z') {
+      chars[i] = c === 'z' ? 'a' : 'A'
+      i--
+      if (i < 0 || !isAlnum(chars[i])) {
+        chars.splice(i + 1, 0, c === 'z' ? 'a' : 'A')
+        return chars.join('')
+      }
+    } else if (/[A-Za-z]/.test(c)) {
+      chars[i] = String.fromCharCode(c.charCodeAt(0) + 1)
+      return chars.join('')
+    } else {
+      i--
+    }
+  }
+  return chars.join('')
+}
+function bibRegisterKey(keys: Set<string>, key: string): string {
+  let k = key
+  while (keys.has(k)) k = bibSucc(k)
+  keys.add(k)
+  return k
+}
+const BIB_WS = /[\t\n\v\f\r ]/
+function bibSkipWs(text: string, i: number): number {
+  while (i < text.length && BIB_WS.test(text[i])) i++
+  return i
+}
+function bibParseBraced(text: string, i: number): { content: string; next: number } | null {
+  let depth = 1
+  let j = i + 1
+  while (j < text.length) {
+    const c = text[j]
+    if (c === '{') depth++
+    else if (c === '}') {
+      depth--
+      if (depth === 0)
+        return { content: text.slice(i + 1, j).replace(/\n\s*/g, ' '), next: j + 1 }
+    }
+    j++
+  }
+  return null
+}
+function bibParseQuoted(text: string, i: number): { content: string; next: number } | null {
+  let depth = 1
+  let j = i + 1
+  while (j < text.length) {
+    const c = text[j]
+    if (c === '{') depth++
+    else if (c === '}') {
+      depth--
+      if (depth < 1) return null
+    } else if (c === '"' && depth === 1)
+      return { content: text.slice(i + 1, j).replace(/\n\s*/g, ' '), next: j + 1 }
+    j++
+  }
+  return null
+}
+function bibParseValue(text: string, i0: number): { tokens: BibTok[]; next: number } | null {
+  const tokens: BibTok[] = []
+  let i = i0
+  for (;;) {
+    i = bibSkipWs(text, i)
+    const c = text[i]
+    if (c === '{') {
+      const r = bibParseBraced(text, i)
+      if (!r) return null
+      tokens.push({ sym: false, text: r.content })
+      i = r.next
+    } else if (c === '"') {
+      const r = bibParseQuoted(text, i)
+      if (!r) return null
+      tokens.push({ sym: false, text: r.content })
+      i = r.next
+    } else if (c >= '0' && c <= '9') {
+      const m = /^\d+/.exec(text.slice(i))!
+      tokens.push({ sym: false, text: m[0] })
+      i += m[0].length
+    } else {
+      const m = /^[\p{L}0-9\/:_!$.?%&+*-]+/u.exec(text.slice(i))
+      if (!m) return null
+      tokens.push({ sym: true, text: m[0] })
+      i += m[0].length
+    }
+    i = bibSkipWs(text, i)
+    if (text[i] === '#') {
+      i++
+      continue
+    }
+    break
+  }
+  return { tokens, next: i }
+}
+function bibAddField(entry: BibEntryRec, name: string, toks: BibTok[]): void {
+  const existing = entry.fields.get(name)
+  if (!existing) {
+    entry.fields.set(name, { kind: 'tokens', tokens: [...toks] })
+    return
+  }
+  if (existing.kind !== 'tokens') return
+  for (const t of toks)
+    if (!existing.tokens.some((x) => x.sym === t.sym && x.text === t.text))
+      existing.tokens.push({ ...t })
+}
+function bibParseEntries(text: string): BibEntryRec[] {
+  const entries: BibEntryRec[] = []
+  const n = text.length
+  let i = 0
+  while (i < n) {
+    const at = text.indexOf('@', i)
+    if (at < 0) break
+    let j = at + 1
+    while (j < n && (text[j] === ' ' || text[j] === '\t')) j++
+    const rest = text.slice(j)
+    if (/^(string|preamble|comment)/i.test(rest)) {
+      const b = text.indexOf('{', j)
+      if (b < 0) break
+      const r = bibParseBraced(text, b)
+      i = r ? r.next : n
+      continue
+    }
+    const typeM = /^[A-Za-z0-9:_!.$%&*-]+/.exec(rest)
+    if (!typeM) {
+      i = at + 1
+      continue
+    }
+    const type = typeM[0].toLowerCase()
+    j += typeM[0].length
+    let k = bibSkipWs(text, j)
+    if (text[k] !== '{') {
+      i = j
+      continue
+    }
+    k++
+    const keyM = /^\s*([\p{L}0-9 /:_!$.%+;&*'?"-]+),/u.exec(text.slice(k))
+    if (!keyM) {
+      i = k
+      continue
+    }
+    const key = keyM[1].trim()
+    k += keyM[0].length
+    const entry: BibEntryRec = { type, key, fields: new Map() }
+    let closed = false
+    while (k < n) {
+      k = bibSkipWs(text, k)
+      const c = text[k]
+      if (c === '}') {
+        k++
+        closed = true
+        break
+      }
+      if (c === ',') {
+        k++
+        continue
+      }
+      const nameM = /^[A-Za-z][A-Za-z0-9\/:_!$?.%&+*-]*/.exec(text.slice(k))
+      if (!nameM) {
+        k++
+        continue
+      }
+      const fname = nameM[0].toLowerCase()
+      k += nameM[0].length
+      k = bibSkipWs(text, k)
+      if (text[k] !== '=') continue
+      k++
+      const v = bibParseValue(text, k)
+      if (!v) break
+      k = v.next
+      bibAddField(entry, fname, v.tokens)
+    }
+    if (closed) entries.push(entry)
+    i = k
+  }
+  return entries
+}
+function bibRubyInspect(s: string): string {
+  return (
+    '"' +
+    s
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\t/g, '\\t') +
+    '"'
+  )
+}
+function bibValueToString(tokens: BibTok[]): string {
+  if (tokens.length === 0) return ''
+  if (tokens.length === 1) return tokens[0].text
+  return tokens.map((t) => (t.sym ? t.text : bibRubyInspect(t.text))).join(' # ')
+}
+function bibWordIsLower(w: string): boolean {
+  let i = 0
+  const n = w.length
+  while (i < n) {
+    const c = w[i]
+    if (c === '{') {
+      let d = 0
+      while (i < n) {
+        if (w[i] === '{') d++
+        else if (w[i] === '}') {
+          d--
+          i++
+          if (d === 0) break
+          continue
+        }
+        i++
+      }
+      continue
+    }
+    if (c === '\\') {
+      i += 2
+      continue
+    }
+    if (/\p{Ll}/u.test(c)) return true
+    if (/\p{L}/u.test(c)) return false
+    while (i < n && !/\p{L}/u.test(w[i]) && w[i] !== '{' && w[i] !== '\\' && !BIB_WS.test(w[i]))
+      i++
+  }
+  return false
+}
+function bibSplitWords(s: string): string[] {
+  const words: string[] = []
+  let depth = 0
+  let cur = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (depth === 0 && BIB_WS.test(c)) {
+      if (cur) words.push(cur)
+      cur = ''
+      continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') depth--
+    cur += c
+  }
+  if (cur) words.push(cur)
+  return words
+}
+function bibTopLevelCommas(s: string): number[] {
+  const out: number[] = []
+  let depth = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (depth === 0 && c === '\\') {
+      i++
+      continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') depth--
+    else if (c === ',' && depth === 0) out.push(i)
+  }
+  return out
+}
+function bibParseNameSegment(seg: string): BibNameParts | null {
+  const commas = bibTopLevelCommas(seg)
+  if (commas.length === 0) {
+    const words = bibSplitWords(seg)
+    if (words.length === 0) return { first: null, last: null, prefix: null, suffix: null }
+    // Ruby: /[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]/u (script escapes
+    // unsupported by Bun/JSC; explicit ranges cover the common blocks)
+    if (/[一-鿿぀-ゟ゠-ヿ가-힯ᄀ-ᇿ]/u.test(seg))
+      return {
+        first: words.slice(1).join(' ') || null,
+        last: words[0],
+        prefix: null,
+        suffix: null,
+      }
+    if (words.length === 1)
+      return { first: null, last: words[0], prefix: null, suffix: null }
+    // flname := u_words von last | u_words last | von last: first name =
+    // leading non-lowercase words up to the first lowercase-led word,
+    // von = the lowercase run after it, last = everything remaining
+    // (may itself contain lowercase words, e.g. corporate authors).
+    // With no lowercase word: first = all but last word, last = last word.
+    const firstLower = words.findIndex((w) => bibWordIsLower(w))
+    if (firstLower < 0)
+      return {
+        first: words.slice(0, -1).join(' ') || null,
+        last: words[words.length - 1],
+        prefix: null,
+        suffix: null,
+      }
+    const firstWords = words.slice(0, firstLower)
+    const restWords = words.slice(firstLower)
+    let k = 0
+    while (k < restWords.length && bibWordIsLower(restWords[k])) k++
+    if (k === restWords.length)
+      return {
+        first: firstWords.join(' ') || null,
+        last: restWords[restWords.length - 1],
+        prefix: restWords.slice(0, -1).join(' ') || null,
+        suffix: null,
+      }
+    return {
+      first: firstWords.join(' ') || null,
+      last: restWords.slice(k).join(' '),
+      prefix: restWords.slice(0, k).join(' ') || null,
+      suffix: null,
+    }
+  }
+  if (commas.length > 2) return null
+  const partStrs: string[] = []
+  let prev = 0
+  for (const ci of commas) {
+    partStrs.push(seg.slice(prev, ci))
+    prev = ci + 1
+  }
+  partStrs.push(seg.slice(prev))
+  const lastWords = bibSplitWords(partStrs[0])
+  const firstWords = bibSplitWords(partStrs[commas.length === 1 ? 1 : 2])
+  let suffix: string | null = null
+  if (commas.length === 2) {
+    const sw = bibSplitWords(partStrs[1])
+    suffix = sw.join(' ') || null
+  }
+  if (lastWords.length === 0)
+    return { first: firstWords.join(' ') || null, last: null, prefix: null, suffix }
+  let run = 0
+  while (run < lastWords.length && !bibWordIsLower(lastWords[lastWords.length - 1 - run]))
+    run++
+  let lastParts: string[]
+  let prefixWords: string[]
+  if (run === 0) {
+    lastParts = [lastWords[lastWords.length - 1]]
+    prefixWords = lastWords.slice(0, -1)
+  } else {
+    lastParts = lastWords.slice(lastWords.length - run)
+    prefixWords = lastWords.slice(0, lastWords.length - run)
+  }
+  return {
+    first: firstWords.join(' ') || null,
+    last: lastParts.join(' '),
+    prefix: prefixWords.join(' ') || null,
+    suffix,
+  }
+}
+function bibParseNamesString(s: string): BibNameParts[] | null {
+  const segs: string[] = []
+  let depth = 0
+  let start = 0
+  let i = 0
+  let unbalanced = false
+  while (i < s.length) {
+    const c = s[i]
+    if (depth === 0 && c === '\\') {
+      i += 2
+      continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') {
+      depth--
+      if (depth < 0) unbalanced = true
+    } else if (depth === 0) {
+      const m = /^,?\s+and\s+/i.exec(s.slice(i))
+      if (m) {
+        segs.push(s.slice(start, i))
+        i += m[0].length
+        start = i
+        continue
+      }
+    }
+    i++
+  }
+  // Racc parse errors abort the whole parse (on_error only logs, no
+  // error productions): Names.new(nil) is an empty Names, rendered {}.
+  if (unbalanced) return []
+  segs.push(s.slice(start))
+  const out: BibNameParts[] = []
+  for (const seg of segs) {
+    if (seg.trim() === '') {
+      if (segs.length === 1) return []
+      return []
+    }
+    const p = bibParseNameSegment(seg)
+    if (p === null) return []
+    out.push(p)
+  }
+  return out
+}
+function bibParseNames(entry: BibEntryRec): void {
+  for (const key of BIB_NAME_FIELDS) {
+    const val = entry.fields.get(key)
+    if (!val || val.kind === 'names') continue
+    const joined = val.tokens.map((t) => t.text).join('')
+    const names = bibParseNamesString(joined)
+    if (names !== null) entry.fields.set(key, { kind: 'names', names })
+  }
+}
+function bibParseMonth(entry: BibEntryRec): void {
+  entry.fields.delete('month_numeric')
+  const val = entry.fields.get('month')
+  if (!val || val.kind !== 'tokens') return
+  const s = bibValueToString(val.tokens)
+  const stripped = s.trim()
+  let symText: string | null = null
+  if (/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(stripped)) {
+    symText = s.slice(0, 3).toLowerCase()
+    entry.fields.set('month', {
+      kind: 'tokens',
+      tokens: [{ sym: true, text: symText }],
+    })
+  } else if (/^\d\d?$/.test(stripped)) {
+    const num = parseInt(stripped, 10)
+    let mSym: string | null = null
+    if (num >= 1 && num <= 12) mSym = BIB_MONTHS[num - 1]
+    else if (num === 0) mSym = 'dec'
+    if (mSym !== null) {
+      symText = mSym
+      entry.fields.set('month', {
+        kind: 'tokens',
+        tokens: [{ sym: true, text: mSym }],
+      })
+    }
+  }
+  const lookup = symText ?? (val.tokens.length === 1 ? val.tokens[0].text : s)
+  const numIdx = BIB_MONTHS.indexOf(lookup)
+  if (numIdx >= 0)
+    entry.fields.set('month_numeric', {
+      kind: 'tokens',
+      tokens: [{ sym: false, text: String(numIdx + 1) }],
+    })
+}
+function bibCloneEntry(e: BibEntryRec): BibEntryRec {
+  const fields = new Map<string, BibFieldVal>()
+  for (const [k, v] of e.fields)
+    fields.set(
+      k,
+      v.kind === 'names'
+        ? { kind: 'names', names: v.names.map((n) => ({ ...n })) }
+        : { kind: 'tokens', tokens: v.tokens.map((t) => ({ ...t })) },
+    )
+  return { type: e.type, key: e.key, fields }
+}
+function bibConvertLatex(entry: BibEntryRec): void {
+  for (const val of entry.fields.values()) {
+    if (val.kind === 'names') {
+      for (const nm of val.names)
+        for (const part of ['first', 'last', 'prefix', 'suffix'] as const)
+          if (nm[part] != null) nm[part] = latexDecodeBib(nm[part]!)
+    } else {
+      val.tokens = val.tokens.map((t) => ({ sym: false, text: latexDecodeBib(t.text) }))
+    }
+  }
+}
+function bibNameSortOrder(n: BibNameParts): string {
+  const lastPart = [n.prefix, n.last].filter((x) => x != null).join(' ')
+  return [lastPart, n.suffix, n.first].filter((x) => x != null).join(', ')
+}
+function bibRenderValue(v: BibFieldVal): string {
+  if (v.kind === 'names')
+    return '{' + v.names.map(bibNameSortOrder).join(' and ') + '}'
+  const toks = v.tokens
+  if (toks.length === 0) return '{}'
+  if (toks.length === 1) return toks[0].sym ? toks[0].text : `{${toks[0].text}}`
+  return toks.map((t) => (t.sym ? t.text : bibRubyInspect(t.text))).join(' # ')
+}
+function bibRenderEntry(e: BibEntryRec): string {
+  const lines = [...e.fields.entries()]
+    .map(([k, v]) => `${k} = ${bibRenderValue(v)}`)
+    .join(',\n')
+  const body = lines.replace(/^/gm, '  ')
+  return `@${e.type}{${e.key},\n${body}\n}\n`
+}
+export function serializeGlobalBib(root: string, bibFiles: string[]): string {
+  const globalKeys = new Set<string>()
+  const out: string[] = []
+  for (const f of bibFiles) {
+    let text = ''
+    try {
+      text = fs.readFileSync(path.join(root, f), 'utf8')
+    } catch {
+      continue
+    }
+    const fileKeys = new Set<string>()
+    for (const e0 of bibParseEntries(text)) {
+      e0.key = bibRegisterKey(fileKeys, e0.key)
+      bibParseNames(e0)
+      bibParseMonth(e0)
+      const e = bibCloneEntry(e0)
+      bibConvertLatex(e)
+      e.key = bibRegisterKey(globalKeys, e.key)
+      bibParseNames(e)
+      bibParseMonth(e)
+      out.push(bibRenderEntry(e))
+    }
+  }
+  return out.join('')
+}
+
 function buildGeneratedFilesGen(root: string, data: any): GenFileMap {
   const ctx = makeGenCtx(root, data)
   const mats = buildMaterialsGen(ctx)
@@ -3543,7 +5101,16 @@ export function gtnMdPlugin(root: string) {
           const s = String(p || '').trim()
           if (s && s !== 'GTN' && !/^https?:\/\//.test(s)) plugin.absRefs.add(s.replace(/^\//, ''))
         }
-        return { code: buildSlidesDeck(fm, expanded, relSlashPre, data), map: null }
+        return {
+          code: buildSlidesDeck(
+            fm,
+            expanded,
+            relSlashPre,
+            data,
+            materialJsonLdString(root, relSlashPre),
+          ),
+          map: null,
+        }
       }
       if (!id.endsWith('.md')) return null
       const rel = path.relative(root, id)
@@ -3605,6 +5172,12 @@ export function gtnMdPlugin(root: string) {
       } else if (relSlash === 'stats/index.md') {
         const cut = workBody.indexOf('{% assign tutorials')
         if (cut >= 0) workBody = trimHead(workBody.slice(0, cut)) + '\n\n<StatsDashboard />\n'
+      } else if (relSlash === 'topics/teaching/tutorials/experiences/tutorial.md') {
+        // Authored body loops site.pages (layout training_philosophy)
+        // after {% assign stories %}; the scan emits philosophyStories
+        // and ExperiencesStories renders them (mirrors the news.md cut).
+        const cut = workBody.indexOf('{% assign stories')
+        if (cut >= 0) workBody = trimHead(workBody.slice(0, cut)) + '\n\n<ExperiencesStories />\n'
       } else if (String(fm.layout || fm.gtn_layout || '') === 'faq-page') {
         // Frontmatter-only stub: Jekyll's faq-page layout assembles the
         // listing (local FAQ snippets + general FAQs for tutorials).
@@ -3778,8 +5351,8 @@ export function gtnMdPlugin(root: string) {
         }
         const gd = (data as any).gitDates?.[relSlash]
         if (gd) {
-          extra.push(`gtn_pub: ${JSON.stringify(gd.pub)}`)
-          extra.push(`gtn_mod: ${JSON.stringify(gd.mod)}`)
+          extra.push(`gtn_pub: ${JSON.stringify(gd.pubDt || gd.pub)}`)
+          extra.push(`gtn_mod: ${JSON.stringify(gd.modDt || gd.mod)}`)
         }
         if (extra.length) {
           newFm = newFm.replace(/\n---\s*$/, `\n${extra.join('\n')}\n---\n`)
@@ -3828,7 +5401,11 @@ export function gtnMdPlugin(root: string) {
           text,
           dir: relSlash.slice(0, relSlash.lastIndexOf('/') + 1),
           byline,
-          lastModified: String((data as any).gitDates?.[relSlash]?.mod || ''),
+          lastModified: String(
+            (data as any).gitDates?.[relSlash]?.modDt ||
+              (data as any).gitDates?.[relSlash]?.mod ||
+              '',
+          ),
         })
       }
 
@@ -3852,9 +5429,15 @@ export function gtnMdPlugin(root: string) {
           res.setHeader('Content-Type', type)
           res.end(html)
         }
-        if (/^topics\/.*\/slides(_[A-Z]+)*\.html$/.test(clean)) {
+        if (
+          /^topics\/.*\/slides(_[A-Z]+)*\.html$/.test(clean) ||
+          /^testpages\/slides(_[A-Z]+)*\.html$/.test(clean)
+        ) {
           try {
-            const html = renderDeckForFile(root, plugin, clean)
+            const srcRel = /^testpages\//.test(clean)
+              ? clean.replace(/\.html$/, '.md')
+              : clean
+            const html = renderDeckForFile(root, plugin, srcRel)
             if (html) {
               send(html)
               return
@@ -4006,6 +5589,24 @@ export function gtnMdPlugin(root: string) {
         const html = renderDeckForFile(root, plugin, relSlash)
         if (html) this.emitFile({ type: 'asset', fileName: relSlash, source: html })
       }
+      // Testpage decks: authored testpages/slides*.md (layout
+      // testing_tutorial_slides) emit at the slides*.html URLs;
+      // srcExclude keeps the .md sources out of the VP page graph.
+      try {
+        for (const f of fs
+          .readdirSync(path.join(root, 'testpages'))
+          .filter((n) => /^slides(_[A-Z]+)*\.md$/.test(n))
+          .sort()) {
+          const relMd = `testpages/${f}`
+          const html = renderDeckForFile(root, plugin, relMd)
+          if (html)
+            this.emitFile({
+              type: 'asset',
+              fileName: relMd.replace(/\.md$/, '.html'),
+              source: html,
+            })
+        }
+      } catch {}
       for (const [relSlash, nb] of plugin.notebooks) {
         // Jekyll named files {topic_id}-{tutorial_id} from the page
         // URL path segments (dir.split('/')[-3] / [-1]); authored fm
@@ -5389,7 +6990,10 @@ ${items}
       const emitGenerated = () => {
         const siteUrl = 'https://training.galaxyproject.org/training-material'
         const data: any = scanSite(root)
-        const gitDates: Record<string, { pub: string; mod: string }> = data.gitDates || {}
+        const gitDates: Record<
+          string,
+          { pub: string; mod: string; pubDt?: string; modDt?: string }
+        > = data.gitDates || {}
         const has = (fn: string) => Object.prototype.hasOwnProperty.call(bundle, fn)
         const emitNew = (fileName: string, source: string | Buffer) => {
           if (!has(fileName)) this.emitFile({ type: 'asset', fileName, source })
@@ -5560,9 +7164,9 @@ ${items}
           }
         } catch {}
         const pubOf = (rel: string) =>
-          cachePub.get(rel) || livePub.get(rel) || gitDates[rel]?.pub || ''
+          cachePub.get(rel) || livePub.get(rel) || gitDates[rel]?.pubDt || gitDates[rel]?.pub || ''
         const modOf = (rel: string) =>
-          cacheMod.get(rel) || liveMod.get(rel) || gitDates[rel]?.mod || ''
+          cacheMod.get(rel) || liveMod.get(rel) || gitDates[rel]?.modDt || gitDates[rel]?.mod || ''
         const shortIdByPath = new Map<string, string>()
         try {
           const sl = parseYamlTolerant(
@@ -6807,6 +8411,7 @@ function buildSlidesDeck(
   body: string,
   relSlash: string,
   data: ReturnType<typeof scanSite>,
+  ldJson?: string,
 ): string {
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -6919,6 +8524,31 @@ function buildSlidesDeck(
       ? '/training-material/assets/images/GTN-60px.png'
       : coverLogo
   const logoAlt = logoRaw === 'GTN' ? 'Galaxy Training Network' : 'page logo'
+  // Dublin Core (base_slides.html -> generate_dublin_core): identifier/
+  // type/title/publisher/date/authors. Date is the modification Time
+  // (scan modDt, full space format); title/authors raw as upstream
+  // (only the attribute-delimiting quote is escaped).
+  const dcAttr = (s: any): string => String(s ?? '').replace(/"/g, '&quot;')
+  const dcGd =
+    (data as any).gitDates?.[relSlash] ||
+    (data as any).gitDates?.[relSlash.replace(/\.html$/, '.md')]
+  const dcMetas = [
+    `<meta name="DC.identifier" content="https://github.com/galaxyproject/training-material">`,
+    `<meta name="DC.type" content="text">`,
+    `<meta name="DC.title" content="${dcAttr(fm.title || '')}">`,
+    `<meta name="DC.publisher" content="Galaxy Training Network">`,
+    dcGd?.modDt || dcGd?.mod
+      ? `<meta name="DC.date" content="${dcAttr(dcGd.modDt || dcGd.mod)}">`
+      : '',
+    ...authorIds
+      .filter(Boolean)
+      .map(
+        (id) =>
+          `<meta name="DC.creator" content="${dcAttr((data as any).contributors?.[id]?.name || id)}">`,
+      ),
+  ]
+    .filter(Boolean)
+    .join('\n')
   // No .inverse rule exists in themes/slides.gen.css or remark's built-in
   // styles, so scope one to the first (title) slide container only; remark
   // propagates the layout slide's class to every slide.
@@ -6971,7 +8601,8 @@ body.remark-container .remark-slide-container:nth-child(1) .remark-slide-content
 }
 </style>
 <meta name="theme-color" content="#2c3143">
-</head>
+${dcMetas}
+${ldJson ? `<script type="application/ld+json">\n${ldJson}\n</script>\n` : ''}</head>
 <body data-brightness="auto" data-contrast="auto" data-baseurl="/training-material">
 <textarea id="source">
 name: inverse
@@ -7053,12 +8684,16 @@ ${fm.copyright ? esc(String(fm.copyright)) : ''}
 `
 }
 
-/** Render one slides source file to a deck HTML string. */
+/** Render one slides source file to a deck HTML string. The source
+ *  may be a topics slides*.html file or a testpages slides*.md file
+ *  (authored remark decks with layout testing_tutorial_slides,
+ *  treated like tutorial_slides); decks are addressed at .html URLs. */
 function renderDeckForFile(
   root: string,
   plugin: { absRefs: Set<string> },
   relSlash: string,
 ): string | null {
+  const deckRelSlash = relSlash.replace(/\.md$/, '.html')
   const file = path.join(root, relSlash)
   let code: string
   try {
@@ -7123,5 +8758,5 @@ function renderDeckForFile(
     if (s && s !== 'GTN' && !/^https?:\/\//.test(s)) plugin.absRefs.add(s.replace(/^\//, ''))
   }
   expanded = prefixDeckBaseLinks(expanded)
-  return buildSlidesDeck(fm, expanded, relSlash, data)
+  return buildSlidesDeck(fm, expanded, deckRelSlash, data, materialJsonLdString(root, relSlash))
 }

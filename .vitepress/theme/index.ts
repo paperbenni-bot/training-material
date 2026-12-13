@@ -13,6 +13,7 @@ import FeedbackEmbed from './components/FeedbackEmbed.vue'
 import DataPrivacyPrefs from './components/DataPrivacyPrefs.vue'
 import SearchLauncher from './components/SearchLauncher.vue'
 import ThemePrefs from './components/ThemePrefs.vue'
+import ExperiencesStories from './components/ExperiencesStories.vue'
 import './style.css'
 
 export default {
@@ -98,5 +99,6 @@ export default {
     app.component('DataPrivacyPrefs', DataPrivacyPrefs)
     app.component('SearchLauncher', SearchLauncher)
     app.component('ThemePrefs', ThemePrefs)
+    app.component('ExperiencesStories', ExperiencesStories)
   },
 } satisfies Theme

@@ -3,7 +3,11 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
 import { generateData } from './generate-data.ts'
-import { gtnMdPlugin, copyAbsoluteAssetsPlugin } from './plugins/gtn/index.ts'
+import {
+  gtnMdPlugin,
+  copyAbsoluteAssetsPlugin,
+  materialJsonLdString,
+} from './plugins/gtn/index.ts'
 import { onlyTopics, parseYamlTolerant, parseFrontmatter } from './gtn-scan.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -500,7 +504,11 @@ export default defineConfig({
       ['DC.title', dcTitle],
       ['DC.publisher', 'Galaxy Training Network'],
     ]
-    if (gd?.mod || gd?.pub) dc.push(['DC.date', String(gd.mod || gd.pub)])
+    // DC.date is the modification Time (full "YYYY-MM-DD HH:MM:SS +0000"
+    // via the scan's modDt, as in generate_dublin_core), falling back to
+    // pubDt then the date-only fields when Dt is absent.
+    const dcDate = gd?.modDt || gd?.mod || gd?.pubDt || gd?.pub
+    if (dcDate) dc.push(['DC.date', String(dcDate)])
     // VitePress mergeHead dedupes <meta> by name (last wins), collapsing
     // repeated DC.creator tags to one; a unique id per tag preserves
     // every creator, as on the old site.
@@ -511,54 +519,19 @@ export default defineConfig({
     for (const [name, content, idAttr] of dc) {
       if (content) head.push(['meta', idAttr ? { name, content, id: idAttr } : { name, content }])
     }
-    // JSON-LD LearningResource for hands-on tutorials (simplified
-    // port of material.jsonld/to_jsonld: core Bioschemas fields).
+    // JSON-LD LearningResource for hands-on tutorials: full port of
+    // _includes/material.jsonld -> to_jsonld/generate_material_jsonld
+    // (43-key Bioschemas TrainingMaterial object for a plain tutorial;
+    // '"{}"' when the topic is nil). The builder lives in the gtn
+    // plugin (plugins/gtn/index.ts) so slides decks share it.
     if (layout === 'tutorial_hands_on') {
-      const GTN_ORG = {
-        '@type': 'Organization',
-        name: 'Galaxy Training Network',
-        url: 'https://training.galaxyproject.org',
-        logo: `${SITE}/assets/images/GTNLogo1000.png`,
-        email: 'galaxytrainingnetwork@gmail.com',
+      let ldJson = '"{}"'
+      try {
+        ldJson = materialJsonLdString(root, relPath)
+      } catch (e) {
+        console.error(`[gtn] material JSON-LD failed for ${relPath}:`, e)
       }
-      const eduLevel: Record<string, string> = {
-        Introductory: 'Beginner',
-        Intermediate: 'Intermediate',
-        Advanced: 'Advanced',
-      }
-      const ld: Record<string, any> = {
-        '@context': 'https://schema.org',
-        '@type': 'LearningResource',
-        name: titleRaw,
-        headline: titleRaw,
-        url: canonical,
-        license: 'https://spdx.org/licenses/CC-BY-4.0.html',
-        isAccessibleForFree: true,
-        publisher: GTN_ORG,
-        provider: GTN_ORG,
-        author: authorIds.map((id) => {
-          const p = (data as any).contributors?.[id]
-          const person: Record<string, any> = {
-            '@type': 'Person',
-            name: String(p?.name || id),
-            url: `${SITE}/hall-of-fame/${id}/`,
-          }
-          if (p?.orcid) person.identifier = `https://orcid.org/${String(p.orcid).replace(/^https:\/\/orcid\.org\//, '')}`
-          return person
-        }),
-        inLanguage: fm.lang ? String(fm.lang) : 'en',
-        educationalLevel: eduLevel[String(fm.level || '')] || 'Beginner',
-        creativeWorkStatus: fm.draft ? 'Draft' : 'Active',
-      }
-      if (gd?.pub) ld.datePublished = gd.pub
-      if (gd?.mod) ld.dateModified = gd.mod
-      if (fm.short_id) ld.identifier = `https://gxy.io/GTN:${fm.short_id}`
-      const kw = [
-        ...(fm.tags ? (Array.isArray(fm.tags) ? fm.tags.map(String) : [String(fm.tags)]) : []),
-      ]
-      if (kw.length) ld.keywords = kw.join(', ')
-      if (description) ld.description = description.slice(0, 1000)
-      head.push(['script', { type: 'application/ld+json' }, JSON.stringify(ld)])
+      head.push(['script', { type: 'application/ld+json' }, ldJson])
     }
     // JSON-LD Course for events (generate_event_jsonld; _layouts/event.html
     // suppresses it for external events via `unless event.external`).
@@ -594,8 +567,8 @@ export default defineConfig({
         provider: GTN_ORG_LD,
         syllabusSections: syllabusSectionsLd(fm.program),
       }
-      if (gd?.mod) ld.dateModified = gd.mod
-      if (gd?.pub) ld.datePublished = gd.pub
+      if (gd?.modDt || gd?.mod) ld.dateModified = gd.modDt || gd.mod
+      if (gd?.pubDt || gd?.pub) ld.datePublished = gd.pubDt || gd.pub
       if (fm.cover) {
         const c = String(fm.cover)
         ld.image = [/^https?:\/\//.test(c) ? c : `${SITE}/${c.replace(/^\//, '')}`]
@@ -690,7 +663,7 @@ export default defineConfig({
       }
       const excerpt = bodyHtml.slice(0, 101).replace(/\n/g, ' ')
       const fileDate = (srcPage.match(/(\d{4}-\d{2}-\d{2})-/) || [])[1] || ''
-      const datePublished = ymdLd(fm.date) || fileDate || gd?.pub || ''
+      const datePublished = ymdLd(fm.date) || fileDate || gd?.pubDt || gd?.pub || ''
       const ld: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'BlogPosting',
@@ -701,7 +674,7 @@ export default defineConfig({
         description: excerpt,
         articleBody: bodyHtml,
         datePublished: datePublished || undefined,
-        dateModified: gd?.mod || datePublished || undefined,
+        dateModified: gd?.modDt || gd?.mod || datePublished || undefined,
         author: authorIds.map((x) => toPfoJsonLd(x)),
         publisher: GTN_ORG_LD,
         // Ruby omits baseurl here ("#{site.url}#{page.url}"); mirrored.
@@ -758,8 +731,8 @@ export default defineConfig({
           },
         ],
       }
-      if (gd?.mod) ld.dateModified = gd.mod
-      if (gd?.pub) ld.datePublished = gd.pub
+      if (gd?.modDt || gd?.mod) ld.dateModified = gd.modDt || gd.mod
+      if (gd?.pubDt || gd?.pub) ld.datePublished = gd.pubDt || gd.pub
       if (fm.cover) {
         const c = String(fm.cover)
         ld.image = [/^https?:\/\//.test(c) ? c : `${SITE}/${c.replace(/^\//, '')}`]
@@ -809,7 +782,10 @@ export default defineConfig({
   // generated API docs, tooling sources).
   srcExclude: [
     'tutorial-template/**',
-    'testpages/**',
+    // Testpage tutorials (tutorial*.md, test_locale.md) build as VP
+    // pages (TutorialHeader/Footer via Layout); slides*.md are remark
+    // decks emitted as assets by the copy plugin, not VP pages.
+    'testpages/slides*.md',
     'api/**',
     'bin/**',
     '_includes/**',

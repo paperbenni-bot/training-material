@@ -151,6 +151,7 @@ export const KNOWN_TAGS = new Set([
   // our components
   'gtnbox', 'topiclanding', 'hometopics', 'homesections', 'newsindex',
   'eventsindex', 'pathwaysindex', 'contributorgrid', 'tutorialfooter', 'statsdashboard',
+  'experiencesstories',
 ])
 
 /** Escape stray unknown tags in prose (e.g. a literal `<Global>` in a

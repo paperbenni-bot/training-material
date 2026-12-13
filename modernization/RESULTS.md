@@ -102,34 +102,54 @@ not tutorials.
 
 ## Known POC simplifications / degradations
 
-- Some generated listing pages from Ruby plugins (per-topic feeds,
-  recordings pages, workflow list pages) are approximated or absent.
-  Notebook (.ipynb/.Rmd) emission is a simplified md→notebook
-  converter, and the Google feedback form is link-only.
-- Jekyll's per-tutorial JSON API (`/api/topics/.../tutorial.json`,
-  including exact toolshed revisions for Ephemeris) is not generated;
-  the tutorial footer's install YAML derives revisions from toolshed
-  path versions instead. Only `api/contributors.geojson` is emitted.
-- Hall-of-fame "Years" tile is computed from contributor joined dates
-  in this shallow checkout (~9.8y), not the original's git-history
-  site age (11.5y). Reviewer rows come from the committed
-  `metadata/github.yml` PR snapshot, like the original build.
+Everything below is a *known* residual after the parity audits; items
+are deliberate (external data/credentials, build-environment limits)
+rather than unimplemented features. Where a fallback exists it matches
+upstream behaviour when the data is absent.
+
+- **Ratings, feedback responses and exact supported-servers are
+  data-gated.** Star ratings, feedback histograms/recent responses and
+  the Known/Possibly-Working server dropdown render from
+  `metadata/feedback2.yaml` (Google-Sheets-generated upstream) and
+  `metadata/public-server-tools.json` (`bin/supported-fetch.py`) when
+  present — the alpha CI generates neither, so it falls back to no
+  ratings / the flat server list. Loaders are implemented and
+  fixture-verified; enabling = run those generators pre-build.
+- **RO-Crate `graph.png`** is not emitted (no Graphviz in the build
+  environment); crate metadata is. Extensionless TRS URLs need a
+  `.json` fallback on static hosts (the `.json` form always works).
+  Webfinger files are emitted but 404 under GitHub-Pages-style hosting
+  — same as upstream.
+- **Notebook markdown cells** hold expanded markdown source (the old
+  site embedded kramdown HTML); code cells are byte-identical. Course
+  notebooks hide solutions, where upstream shipped an identical pair.
+- **Figure-N** covers standalone captioned images only (~30
+  inline/table corpus cases stay plain markdown, narrower than Ruby).
+- **`api/gtn.bib`** matches upstream serialization on 1812/1818
+  entries; 6 entries in 3 duplicate-key groups differ only by succ-key
+  assignment. `api/configuration.json` lacks 7 Jekyll-runtime-state
+  keys; `api/metrics` join-age histogram is off by one (one
+  unparseable `joined` date). Entry order follows the sorted walk vs
+  upstream readdir order.
+- **Contributor profile counts** trail production by branch drift
+  (newer translations/reviewer snapshot upstream); chart/Plausible
+  embeds and badge-styled card counts on profiles are not reproduced.
+- **Dev-mode generated pages** (recordings/workflow/watch) are
+  lightweight renderers sharing URLs/anchors; production builds emit
+  the full pages.
 - Draft slides decks with empty authored bodies render as title +
   thank-you only (as authored).
 - Built-in local search index is large (13.8 MB production chunk;
   ~118 MB uncompressed in dev): first search on a cold client is
   slow, especially through the tunnel. Works offline/locally;
   a hosted search provider would be the production upgrade path.
-- Published/last-modified dates and star ratings (Jekyll plugins fed by
-  git history / a Google Form) are not shown; revision links to GitHub
-  commits instead.
-- Citations render author/year/title + anchor, not full CSL styles.
-- Plain prose blockquotes (rare) lose quote styling (dedented).
+  (`api/search.json` Lunr export is also emitted for external use.)
 - A handful of pages have duplicate frontmatter keys upstream; the
   transform dedupes (last-wins, like Jekyll) so they render, but the
   search indexer still skips ~8 of them.
-- Missing images in sparse checkouts degrade to empty `src` (stub),
-  never a build failure.
+- Missing images in sparse checkouts: dev/subset builds stub them
+  (including `GTN_ONLY_TOPIC` builds); full production builds stay
+  strict and fail loudly.
 - Shiki warns on a few unloaded languages (snakemake etc.) — cosmetic.
 - VitePress pinned to `2.0.0-alpha.21` (the version the official docs
   recommend; stable 1.6.4 is over a year old). All GTN logic lives in
