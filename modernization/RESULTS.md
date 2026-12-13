@@ -109,14 +109,16 @@ are deliberate (external data/credentials, build-environment limits)
 rather than unimplemented features. Where a fallback exists it matches
 upstream behaviour when the data is absent.
 
-- **Ratings, feedback responses and exact supported-servers are
-  data-gated.** Star ratings, feedback histograms/recent responses and
-  the Known/Possibly-Working server dropdown render from
-  `metadata/feedback2.yaml` (Google-Sheets-generated upstream) and
-  `metadata/public-server-tools.json` (`bin/supported-fetch.py`) when
-  present — the alpha CI generates neither, so it falls back to no
-  ratings / the flat server list. Loaders are implemented and
-  fixture-verified; enabling = run those generators pre-build.
+- **Ratings, feedback responses, exact supported-servers and LD tool
+  mentions are data-generated.** Star ratings, feedback
+  histograms/recent responses, the Known/Possibly-Working server
+  dropdown and `bio.tools` LD mentions render from
+  `metadata/feedback2.yaml` (public Google-Sheet export via
+  `bin/prepare_feedback.rb`), `metadata/public-server-tools.json`
+  (`bin/supported-fetch.py`) and `metadata/tool-meta.json` — all
+  fetched by guarded steps in the alpha CI (and runnable locally the
+  same way). Plain checkouts without them fall back to no ratings /
+  the flat server list, matching upstream behaviour when absent.
 - **RO-Crate `graph.png`** is not emitted (no Graphviz in the build
   environment); crate metadata is. Extensionless TRS URLs need a
   `.json` fallback on static hosts (the `.json` form always works).

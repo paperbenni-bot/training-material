@@ -33,6 +33,12 @@ jobs:
         run: |
           pip install --quiet requests pyyaml || true
           python3 bin/supported-fetch.py || true
+      - name: Fetch feedback and tool metadata
+        run: |
+          curl -fsSL "https://docs.google.com/spreadsheets/d/1NfZhi5Jav7kl9zFCkeb7rIC2F8xW1isruv1TeO4WpNI/export?format=tsv" | ruby bin/prepare_feedback.rb || true
+          curl -fsSL https://hexylena.github.io/toolshed-version-database/tool-meta.json -o metadata/tool-meta.json || true
+          test -s metadata/feedback2.yaml || rm -f metadata/feedback2.yaml metadata/feedback.csv
+          test -s metadata/tool-meta.json || rm -f metadata/tool-meta.json
       - name: Build with VitePress
         run: bun run build
       - name: Upload artifact
