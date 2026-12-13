@@ -270,7 +270,10 @@ button.gtn-box-title { cursor: pointer; }
 }
 .gtn-btn:hover { background: var(--vp-button-brand-hover-bg); color: var(--vp-button-brand-hover-text) !important; }
 .gtn-btn-alt { background: var(--vp-button-alt-bg); color: var(--vp-button-alt-text) !important; }
-.gtn-btn-alt:hover { background: var(--vp-button-alt-hover-bg); }
+/* Must re-declare color: .gtn-btn:hover's brand-hover-text (dark navy
+   in dark mode) would otherwise win over the alt base color. */
+.gtn-btn-alt:hover { background: var(--vp-button-alt-hover-bg); color: var(--vp-button-alt-hover-text) !important; }
+.gtn-btn-alt:active { background: var(--vp-button-alt-active-bg); color: var(--vp-button-alt-active-text) !important; }
 /* Authored Bootstrap-era button classes (kramdown IAL classes survive
    the transform as class attributes) mapped onto VP button styling. */
 a.btn.btn-success {
@@ -329,6 +332,36 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 .gtn-support { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .gtn-support-btns { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 .gtn-support-group { font-size: 0.92em; }
+/* Support dropdown menus (Recordings / histories): positioned panel
+   on VP elevated-surface tokens, like VPNavBarDropdown panels. */
+.gtn-support-menu { position: relative; display: inline-block; font-size: 0.92em; }
+.gtn-support-menu .gtn-btn { margin: 0; }
+.gtn-support-chevron { font-size: 0.72em; margin-left: 0.15em; transition: transform 0.15s ease; }
+.gtn-support-chevron.is-open { transform: rotate(180deg); }
+.gtn-support-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 30;
+  min-width: 220px;
+  max-width: min(340px, 90vw);
+  padding: 0.5rem;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-elv);
+  box-shadow: var(--vp-shadow-3);
+}
+.gtn-support-panel ul { list-style: none; margin: 0; padding: 0; }
+.gtn-support-panel li + li { margin-top: 0.15rem; }
+.gtn-support-panel a {
+  display: block;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  color: var(--vp-c-text-1);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.gtn-support-panel a:hover { background: var(--vp-c-brand-soft); color: var(--vp-c-brand-1); }
 .gtn-servers { margin-top: 0.4rem; width: 100%; }
 .gtn-servers summary { cursor: pointer; font-weight: 600; }
 .gtn-servers ul { columns: 2; }
