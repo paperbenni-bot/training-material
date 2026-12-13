@@ -705,6 +705,12 @@ export function generateData(root: string) {
       objectives: t.objectives,
       recordings: t.recordings,
       workflows: t.workflows,
+      tours: t.tours,
+      hasContributions: t.hasContributions,
+      hasRequirements: t.hasRequirements,
+      hasFollowUp: t.hasFollowUp,
+      hasNotebook: t.hasNotebook,
+      hasZenodo: t.hasZenodo,
       funding: t.funding,
       link: t.link,
       absLink: t.absLink,
@@ -716,16 +722,90 @@ export function generateData(root: string) {
     }))
   }
 
+  // Explicit whitelists for the other scan records, so every field
+  // (incl. TopicMeta.draft/materialsByYear/cumulativeByYear,
+  // ContributorMeta.email/hasPage, Funder.kind and the EventItem
+  // program-tutorial refs) is emitted deliberately.
+  const topics: Record<string, any> = {}
+  for (const [name, t] of Object.entries(data.topics)) {
+    topics[name] = {
+      name: t.name,
+      title: t.title,
+      summary: t.summary,
+      docker_image: t.docker_image,
+      type: t.type,
+      topic_type: t.topic_type,
+      has_references: t.has_references,
+      tag_based: t.tag_based,
+      hidden: t.hidden,
+      gitter: t.gitter,
+      toc: t.toc,
+      learning_path_cta: t.learning_path_cta,
+      learning_path_ctas: t.learning_path_ctas,
+      community_ctas: t.community_ctas,
+      references_list: t.references_list,
+      subtopics: t.subtopics,
+      requirements: t.requirements,
+      editorial_board: t.editorial_board,
+      draft: t.draft,
+      materialsByYear: t.materialsByYear,
+      cumulativeByYear: t.cumulativeByYear,
+    }
+  }
+  const contributors: Record<string, any> = {}
+  for (const [id, c] of Object.entries(data.contributors)) {
+    contributors[id] = {
+      id: c.id,
+      name: c.name,
+      orcid: c.orcid,
+      url: c.url,
+      email: c.email,
+      hasPage: c.hasPage,
+      github: c.github,
+      avatarUrl: c.avatarUrl,
+      bio: c.bio,
+      joined: c.joined,
+      lat: c.lat,
+      lon: c.lon,
+      contactForTraining: c.contactForTraining,
+      halloffame: c.halloffame,
+    }
+  }
+  const funders = data.funders.map((f) => ({
+    id: f.id,
+    name: f.name,
+    url: f.url,
+    avatar: f.avatar,
+    statement: f.statement,
+    kind: f.kind,
+  }))
+  const mapEvent = (e: any) => ({
+    title: e.title,
+    dateStart: e.dateStart,
+    dateEnd: e.dateEnd,
+    location: e.location,
+    external: e.external,
+    url: e.url,
+    description: e.description,
+    tags: e.tags,
+    topics: e.topics,
+    tutorialSlugs: e.tutorialSlugs,
+    tutorialRefs: e.tutorialRefs,
+  })
+
   const json = JSON.stringify({
-    topics: data.topics,
+    topics,
     tutorialsByTopic,
-    contributors: data.contributors,
+    contributors,
     byContributor: data.byContributor,
     news: data.news,
     newsAll: data.newsAll,
-    events: data.events,
-    eventsAll: data.eventsAll,
-    funders: data.funders,
+    events: data.events.map(mapEvent),
+    eventsAll: data.eventsAll.map(mapEvent),
+    funders,
+    supportedServersByPath: data.supportedServersByPath,
+    feedbackResponsesByPath: data.feedbackResponsesByPath,
+    eventsForTutorial: data.eventsForTutorial,
     servers: data.servers,
     pathways: data.pathways,
     totals: data.totals,

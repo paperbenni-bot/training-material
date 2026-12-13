@@ -27,7 +27,19 @@ export interface TutorialLite {
   objectives?: string[]
   recordings?: boolean
   workflows?: string[]
+  /** Galaxy tour filenames (basename) under tours/*.yaml|yml, mirroring
+   *  _plugins/jekyll-topic-filter.rb L798/L984 (there a boolean; here
+   *  the filenames, so consumers can link/copy the actual tours).
+   *  Present only when the tutorial has at least one tour file. */
+  tours?: string[]
   funding?: string[]
+  /** Flat presence flags from the tutorial frontmatter, set (true)
+   *  only when present so they cost no payload otherwise. */
+  hasContributions?: boolean
+  hasRequirements?: boolean
+  hasFollowUp?: boolean
+  hasNotebook?: boolean
+  hasZenodo?: boolean
   /** Base-relative page link (kept for VitePress sidebar/byContributor). */
   link: string
   /** Canonical absolute links, computed once here so components never
@@ -68,6 +80,16 @@ export interface TopicMeta {
   subtopics: { id: string; title: string; description?: string }[]
   requirements?: any[]
   editorial_board?: string[]
+  /** True only when metadata/<topic>.yaml sets `draft: true`. */
+  draft?: boolean
+  /** Sparse per-bucket counts by publication year (2015-current),
+   *  mirroring _plugins/jekyll-topic-filter.rb
+   *  list_topic_materials_yearly / count_topic_materials_yearly:
+   *  bucket -> year -> count, only years with count > 0. */
+  materialsByYear?: Record<string, Record<string, number>>
+  /** Sparse cumulative counts by bucket: bucket -> year -> cumulative
+   *  count at that year (only years where the count increased). */
+  cumulativeByYear?: Record<string, Record<string, number>>
 }
 
 export interface NewsItem {
@@ -91,6 +113,14 @@ export interface EventItem {
   url: string
   description?: string
   tags?: string[]
+  /** Topics touched by program[].tutorials[] (unique, from sorted refs). */
+  topics?: string[]
+  /** Tutorial slugs referenced by the program (unique). */
+  tutorialSlugs?: string[]
+  /** "topic/slug" refs from program[].tutorials[], sorted+unique,
+   *  mirroring get_upcoming_events in _plugins/gtn.rb L718-724.
+   *  Present only for events whose program references tutorials. */
+  tutorialRefs?: string[]
 }
 
 export interface Funder {
@@ -99,6 +129,33 @@ export interface Funder {
   url?: string
   avatar: string
   statement?: string
+  /** Which source file the entry came from: GRANTS.yaml vs
+   *  ORGANISATIONS.yaml (previously merged without a distinction). */
+  kind: 'grant' | 'organisation'
+}
+
+export interface SupportedServerLite {
+  name: string
+  url: string
+  usegalaxy: boolean
+}
+
+export interface FeedbackResponseLite {
+  date: string
+  rating: number | null
+  pro?: string
+  con?: string
+}
+
+export interface FeedbackResponsesLite {
+  histogram: { stars: number; count: number }[]
+  recent: FeedbackResponseLite[]
+}
+
+export interface EventSummaryLite {
+  title: string
+  url: string
+  dateStart: string
 }
 
 export interface ContributorMeta {
@@ -106,6 +163,12 @@ export interface ContributorMeta {
   name: string
   orcid?: string
   url?: string
+  email?: string
+  /** True when generate-data.ts generates a hall-of-fame/<id>/ page for
+   *  this contributor (it does for every contributor with a
+   *  path-safe id). Note ContributorGrid/Chip additionally gate their
+   *  links on having authored tutorials (byContributor count). */
+  hasPage: boolean
   github: boolean
   avatarUrl: string
   bio?: string
@@ -151,6 +214,23 @@ export interface GtnData {
    *  that file has been generated into the tree (see loadRatingsByPath);
    *  keyed by repo-relative tutorial/slides path. Empty when absent. */
   ratingsByPath: Record<string, { average: number; total: number; recent: number }>
+  /** Per-tutorial feedback histogram + recent responses from
+   *  metadata/feedback2.yaml (same file as ratingsByPath), keyed by
+   *  repo-relative tutorial/slides path incl. lang variants. Empty
+   *  when the file is absent (the usual plain-checkout case). */
+  feedbackResponsesByPath: Record<string, FeedbackResponsesLite>
+  /** Servers supporting a tutorial's tools exactly/inexactly, from
+   *  metadata/public-server-tools.json (tool-version inventory built
+   *  by bin/supported-fetch.py), keyed by repo-relative
+   *  tutorial.md/slides.html path. Empty {} when the inventory is
+   *  absent, so consumers fall back to the flat servers list. */
+  supportedServersByPath: Record<
+    string,
+    { exact: SupportedServerLite[]; inexact: SupportedServerLite[] }
+  >
+  /** Events (with program tutorials) indexed by "topic/slug" tutorial
+   *  ref, for the upcoming-events-on-a-tutorial consumer. */
+  eventsForTutorial: Record<string, EventSummaryLite[]>
   reviewersByPath: Record<string, string[]>
   whatIsPathway: { img: string; alt: string; text: string }
   totals: { tutorials: number; topics: number; contributors: number; years: number }
@@ -347,27 +427,37 @@ export function gitDates(root: string): Record<string, { pub: string; mod: strin
 }
 
 /**
- * Per-tutorial ratings from metadata/feedback2.yaml — the file
- * bin/prepare_feedback.rb writes from the Google-Sheets feedback export
- * (Jekyll reads it as site.data['feedback2'] via data_dir: metadata).
- * That pipeline only runs at Jekyll deploy time (see
- * .github/workflows/deploy.yml); the yaml is NOT committed, so in a
- * plain checkout this returns {} and headers hide the Rating line.
- * When the file has been generated into the tree (deploy CI), ingest it
- * with the same semantics as _plugins/gtn.rb:
- *   total   = all (English / matching-lang) feedbacks for the tutorial
- *   recent  = feedbacks with pro or con text from the last 365 days
- *   average = mean rating over `recent`, falling back to all-time
- *             when there are no recent ratings (get_rating_recent),
- *             rounded to 1 decimal (get_rating).
+ * Per-tutorial ratings + feedback responses from metadata/feedback2.yaml
+ * — the file bin/prepare_feedback.rb writes from the Google-Sheets
+ * feedback export (Jekyll reads it as site.data['feedback2'] via
+ * data_dir: metadata). That pipeline only runs at Jekyll deploy time
+ * (see .github/workflows/deploy.yml); the yaml is NOT committed, so in
+ * a plain checkout this returns { ratingsByPath: {}, feedbackResponsesByPath: {} }
+ * and headers hide the Rating line. When the file has been generated
+ * into the tree (deploy CI), ingest it with the same semantics as
+ * _plugins/gtn.rb:
+ *   ratings total   = all (English / matching-lang) rated feedbacks
+ *   ratings recent  = rated feedbacks with pro/con text in last 365 days
+ *   ratings average = mean over recent, falling back to all-time when
+ *             there are no recent ratings (get_rating_recent), 1dp.
+ *   responses.histogram = get_rating_histogram_chart: counts per star
+ *             rating over ALL feedbacks, sorted by stars descending.
+ *   responses.recent = get_recent_feedbacks: pro/con entries newest
+ *             first; last-365-days entries, extended to the newest 20
+ *             overall when fewer than 20 are from the last year.
  * Keyed by repo-relative paths for both tutorial.md and slides.html
  * (translated variants under tutorial_<LANG>.md / slides_<LANG>.html).
  */
-function loadRatingsByPath(root: string): GtnData['ratingsByPath'] {
-  const out: GtnData['ratingsByPath'] = {}
+export function loadFeedbackByPath(root: string): {
+  ratingsByPath: GtnData['ratingsByPath']
+  feedbackResponsesByPath: GtnData['feedbackResponsesByPath']
+} {
+  const ratingsByPath: GtnData['ratingsByPath'] = {}
+  const feedbackResponsesByPath: GtnData['feedbackResponsesByPath'] = {}
+  const empty = { ratingsByPath, feedbackResponsesByPath }
   try {
     const raw = parseYaml(fs.readFileSync(path.join(root, 'metadata', 'feedback2.yaml'), 'utf8')) as any
-    if (!raw || typeof raw !== 'object') return out
+    if (!raw || typeof raw !== 'object') return empty
     const cutoff = Date.now() - 365 * 24 * 60 * 60 * 1000
     const slugRe = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
     for (const [topic, byTutorial] of Object.entries<any>(raw)) {
@@ -384,34 +474,167 @@ function loadRatingsByPath(root: string): GtnData['ratingsByPath'] {
           ;(groups.get(key) ?? groups.set(key, []).get(key)!).push(f)
         }
         for (const [lang, entries] of groups) {
-          const rated = entries.filter(
-            (f: any) => f.rating !== null && f.rating !== undefined && f.rating !== '' && Number.isFinite(Number(f.rating)),
-          )
-          if (!rated.length) continue
           const hasText = (f: any) =>
             (typeof f.pro === 'string' && f.pro.length > 0) ||
             (typeof f.con === 'string' && f.con.length > 0)
-          const recentRated = rated.filter((f: any) => {
-            if (!hasText(f)) return false
+          const rated = entries.filter(
+            (f: any) => f.rating !== null && f.rating !== undefined && f.rating !== '' && Number.isFinite(Number(f.rating)),
+          )
+          // Responses (get_feedbacks sorts newest-first): all entries,
+          // not only rated ones, with pro/con text for `recent`.
+          const byDateDesc = [...entries].sort((a: any, b: any) => {
+            const ta = Date.parse(dateStr(a.date))
+            const tb = Date.parse(dateStr(b.date))
+            return (Number.isFinite(tb) ? tb : -Infinity) - (Number.isFinite(ta) ? ta : -Infinity)
+          })
+          const histCounts = new Map<number, number>()
+          for (const f of rated) {
+            const stars = Number(f.rating)
+            histCounts.set(stars, (histCounts.get(stars) || 0) + 1)
+          }
+          const histogram = [...histCounts.entries()]
+            .sort((a, b) => b[0] - a[0])
+            .map(([stars, count]) => ({ stars, count }))
+          const textEntries = byDateDesc.filter(hasText)
+          const lastYear = textEntries.filter((f: any) => {
             const t = Date.parse(dateStr(f.date))
             return Number.isFinite(t) && t > cutoff
           })
-          const mean = (list: any[]) => list.reduce((s: number, f: any) => s + Number(f.rating), 0) / list.length
-          const average = Math.round(mean(recentRated.length ? recentRated : rated) * 10) / 10
-          const rec = { average, total: rated.length, recent: recentRated.length }
+          const chosen = lastYear.length < 20 ? textEntries.slice(0, 20) : lastYear
+          const textOrUndef = (v: any) => (typeof v === 'string' && v.length > 0 ? v : undefined)
+          const responses: FeedbackResponsesLite = {
+            histogram,
+            recent: chosen.map((f: any) => ({
+              date: dateStr(f.date),
+              rating:
+                f.rating !== null && f.rating !== undefined && f.rating !== '' && Number.isFinite(Number(f.rating))
+                  ? Number(f.rating)
+                  : null,
+              pro: textOrUndef(f.pro),
+              con: textOrUndef(f.con),
+            })),
+          }
+          let rec: GtnData['ratingsByPath'][string] | undefined
+          if (rated.length) {
+            const recentRated = rated.filter((f: any) => {
+              if (!hasText(f)) return false
+              const t = Date.parse(dateStr(f.date))
+              return Number.isFinite(t) && t > cutoff
+            })
+            const mean = (list: any[]) => list.reduce((s: number, f: any) => s + Number(f.rating), 0) / list.length
+            const average = Math.round(mean(recentRated.length ? recentRated : rated) * 10) / 10
+            rec = { average, total: rated.length, recent: recentRated.length }
+          }
           const dir = `topics/${topic}/tutorials/${tutorial}`
+          const put = (key: string) => {
+            if (rec) ratingsByPath[key] = rec
+            if (entries.length) feedbackResponsesByPath[key] = responses
+          }
           if (!lang) {
-            out[`${dir}/tutorial.md`] = rec
-            out[`${dir}/slides.html`] = rec
+            put(`${dir}/tutorial.md`)
+            put(`${dir}/slides.html`)
           } else if (/^[a-z][a-z-]*$/.test(lang)) {
-            out[`${dir}/tutorial_${lang.toUpperCase()}.md`] = rec
-            out[`${dir}/slides_${lang.toUpperCase()}.html`] = rec
+            put(`${dir}/tutorial_${lang.toUpperCase()}.md`)
+            put(`${dir}/slides_${lang.toUpperCase()}.html`)
           }
         }
       }
     }
   } catch {}
-  return out
+  return { ratingsByPath, feedbackResponsesByPath }
+}
+
+/** Tool ids of a Galaxy workflow JSON, mirroring
+ *  extract_workflow_tool_list in _plugins/jekyll-topic-filter.rb
+ *  L242-248: tool steps, recursing into subworkflows. */
+export function extractWorkflowToolIds(data: any, out: Set<string>) {
+  if (!data || typeof data !== 'object' || !data.steps || typeof data.steps !== 'object') return
+  for (const step of Object.values<any>(data.steps)) {
+    if (!step || typeof step !== 'object') continue
+    if (step.type === 'tool' && typeof step.tool_id === 'string' && step.tool_id) out.add(step.tool_id)
+    else if (step.type === 'subworkflow' && step.subworkflow) extractWorkflowToolIds(step.subworkflow, out)
+  }
+}
+
+/**
+ * Port of Gtn::Supported.calculate (_plugins/gtn/supported.rb L21-89)
+ * against the tool-version inventory in
+ * metadata/public-server-tools.json (built by bin/supported-fetch.py:
+ * servers[] plus tools[tool_id][version] -> server indexes; local
+ * tools keyed by their whole id with version "_"). Tool ids with
+ * >4 slashes are split id/version at the 5th segment. Exact =
+ * servers having every tool at the requested version, inexact =
+ * servers having every tool at some version, minus exact; the
+ * `usegalaxy` flag marks UseGalaxy.* servers (usegalaxy.rb @@SERVERS),
+ * matched by normalised URL. Returns null when the inventory is
+ * unusable (caller then leaves supportedServersByPath empty).
+ * An empty tool list mirrors Ruby's fallback: no exact servers and
+ * the UseGalaxy servers as inexact.
+ */
+export function calculateSupportedServers(
+  inventory: any,
+  toolList: string[],
+  usegalaxyServers: SupportedServerLite[],
+  usegalaxyUrls: Set<string>,
+): { exact: SupportedServerLite[]; inexact: SupportedServerLite[] } | null {
+  const serversRaw = Array.isArray(inventory?.servers)
+    ? inventory.servers
+    : inventory?.servers && typeof inventory.servers === 'object'
+      ? Object.entries(inventory.servers)
+          .sort((a, b) => Number(a[0]) - Number(b[0]))
+          .map(([, v]) => v)
+      : null
+  const tools = inventory?.tools
+  if (!serversRaw?.length || !tools || typeof tools !== 'object') return null
+  if (!toolList.length) return { exact: [], inexact: usegalaxyServers }
+  const normUrl = (u: string) => u.toLowerCase().replace(/\/$/, '')
+  const lite = (s: any): SupportedServerLite => {
+    const url = String(s?.url || '')
+    return { name: String(s?.name || ''), url, usegalaxy: usegalaxyUrls.has(normUrl(url)) }
+  }
+  const exactByTool = new Map<string, number[]>()
+  const inexactByTool = new Map<string, number[]>()
+  const unionVersions = (vers: any): number[] => {
+    const set = new Set<number>()
+    if (vers && typeof vers === 'object') {
+      for (const v of Object.values<any>(vers)) {
+        if (Array.isArray(v)) for (const i of v) if (Number.isFinite(Number(i))) set.add(Number(i))
+      }
+    }
+    return [...set]
+  }
+  for (const tool of toolList) {
+    const parts = tool.split('/')
+    if (parts.length > 5) {
+      const toolId = parts.slice(0, 5).join('/')
+      const version = parts.slice(5).join('/')
+      const vers = tools[toolId]
+      if (vers && typeof vers === 'object') {
+        if (Array.isArray(vers[version])) {
+          exactByTool.set(
+            tool,
+            vers[version].filter((i: any) => Number.isFinite(Number(i))).map(Number),
+          )
+        }
+        inexactByTool.set(tool, unionVersions(vers))
+      }
+    } else if (tools[tool] && typeof tools[tool] === 'object') {
+      const union = unionVersions(tools[tool])
+      exactByTool.set(tool, union)
+      inexactByTool.set(tool, union)
+    }
+  }
+  const allIdx = serversRaw.map((_: any, i: number) => i)
+  const exactSupport = allIdx.filter((i) => toolList.every((t) => (exactByTool.get(t) || []).includes(i)))
+  const inexactSupport = allIdx.filter(
+    (i) =>
+      toolList.every((t) => [...(exactByTool.get(t) || []), ...(inexactByTool.get(t) || [])].includes(i)) &&
+      !exactSupport.includes(i),
+  )
+  return {
+    exact: exactSupport.map((i) => lite(serversRaw[i])),
+    inexact: inexactSupport.map((i) => lite(serversRaw[i])),
+  }
 }
 
 function avatarUrlFor(
@@ -695,6 +918,9 @@ export function scanSite(root: string): GtnData {
     tagColors: {},
     gitDates: {},
     ratingsByPath: {},
+    feedbackResponsesByPath: {},
+    supportedServersByPath: {},
+    eventsForTutorial: {},
     reviewersByPath: {},
     whatIsPathway: { img: '', alt: '', text: '' },
     totals: { tutorials: 0, topics: 0, contributors: 0, years: 0 },
@@ -723,6 +949,11 @@ export function scanSite(root: string): GtnData {
         name: String(p?.name || id),
         orcid: p?.orcid ? String(p.orcid) : undefined,
         url: p?.url ? String(p.url) : undefined,
+        email: p?.email ? String(p.email) : undefined,
+        // generateContributorPages (generate-data.ts) writes a
+        // hall-of-fame page for every contributor whose id is
+        // path-safe; mirror that check here.
+        hasPage: /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id),
         github: p?.github !== false,
         avatarUrl: avatarUrlFor(p, id, data.fundAssets),
         bio: p?.bio ? stripHtml(String(p.bio)) : undefined,
@@ -818,8 +1049,34 @@ export function scanSite(root: string): GtnData {
       subtopics: Array.isArray(y.subtopics) ? y.subtopics : [],
       requirements: y.requirements,
       editorial_board: y.editorial_board,
+      draft: y.draft === true || y.draft === 'true' ? true : undefined,
     }
   }
+
+  // Tool-version inventory for supported-server calculation
+  // (metadata/public-server-tools.json, built by
+  // bin/supported-fetch.py from the public servers' /api/tools;
+  // not committed, so absent in a plain checkout -> no entries and
+  // consumers fall back to the flat servers list).
+  let serverInventory: any = null
+  try {
+    const inv = JSON.parse(
+      fs.readFileSync(path.join(root, 'metadata', 'public-server-tools.json'), 'utf8'),
+    )
+    if (inv && typeof inv === 'object' && inv.tools && typeof inv.tools === 'object') {
+      serverInventory = inv
+    }
+  } catch {}
+  const usegalaxyServers: SupportedServerLite[] = data.serversFull.map((s) => ({
+    name: s.name,
+    url: s.url,
+    usegalaxy: true,
+  }))
+  const usegalaxyUrls = new Set(data.serversFull.map((s) => s.url.toLowerCase().replace(/\/$/, '')))
+  // Recording dates per tutorial ("topic/slug"), for the yearly
+  // community aggregates below (recordings have no file of their own
+  // in gitDates; Jekyll dates them by the recording itself).
+  const recordingDatesByTutorial = new Map<string, string[]>()
 
   // tutorials by scanning topics/<topic>/tutorials/<slug>/tutorial.md
   const topicsDir = path.join(root, 'topics')
@@ -854,6 +1111,20 @@ export function scanSite(root: string): GtnData {
             }
           })()
         : undefined
+      // Galaxy interactive tours on disk (Jekyll: material resources
+      // of type 'tour' from tours/, tours/*.yaml|yml pages).
+      const tourNames = (() => {
+        try {
+          return fs
+            .readdirSync(path.join(tutDir, slug, 'tours'))
+            .filter((f) => /\.(yaml|yml)$/i.test(f))
+            .sort()
+        } catch {
+          return undefined
+        }
+      })()
+      const flagOn = (v: any) =>
+        Array.isArray(v) ? v.length > 0 : !!v && (typeof v !== 'object' || Object.keys(v).length > 0)
       const baseRel = `/topics/${topicName}/tutorials/${slug}`
       const lite: TutorialLite = {
         slug,
@@ -875,6 +1146,14 @@ export function scanSite(root: string): GtnData {
           ? !!(fm.recordings?.length || fm.slide_recordings?.length)
           : false,
         workflows: wfNames,
+        tours: tourNames?.length ? tourNames : undefined,
+        hasContributions:
+          flagOn(fm.contributions) || flagOn(fm.contributors) ? true : undefined,
+        hasRequirements: flagOn(fm.requirements) ? true : undefined,
+        hasFollowUp:
+          flagOn(fm.follow_up_training) || flagOn(fm.follow_up) ? true : undefined,
+        hasNotebook: flagOn(fm.notebook) ? true : undefined,
+        hasZenodo: fm.zenodo_link ? true : undefined,
         funding: Array.isArray(fm.contributions?.funding)
           ? fm.contributions.funding.map(String)
           : undefined,
@@ -895,6 +1174,69 @@ export function scanSite(root: string): GtnData {
           : undefined,
       }
       list.push(lite)
+      // Recording dates for the yearly aggregates (not exported per lite).
+      if (hasTutorial) {
+        const recDates: string[] = []
+        const recLists = [fm.recordings, fm.slide_recordings]
+        for (const rl of recLists) {
+          if (!Array.isArray(rl)) continue
+          for (const r of rl) {
+            const ds = r?.date ? dateStr(r.date) : ''
+            if (/^\d{4}-\d{2}-\d{2}$/.test(ds)) recDates.push(ds)
+          }
+        }
+        if (recDates.length) recordingDatesByTutorial.set(`${topicName}/${slug}`, recDates)
+      }
+      // Supported servers: tool ids from {% tool %} tags in the
+      // tutorial (Jekyll marks only hands-on pages' content, L954)
+      // plus workflow tool ids, intersected with the inventory in
+      // calculateSupportedServers. Jekyll only computes this for
+      // use/basics topics (L964). Tutorials with no tools are left
+      // out; consumers fall back to the flat servers list, which is
+      // also Ruby's empty-tools result (the UseGalaxy servers).
+      if (serverInventory && ['use', 'basics'].includes(String(data.topics[topicName]?.type || ''))) {
+        const toolIds = new Set<string>()
+        if (hasTutorial) {
+          try {
+            const content = fs.readFileSync(tutorialFile, 'utf8')
+            for (const m of content.matchAll(/{%-?\s*tool\s+\[[^\]]*\]\(([^)]*)\)\s*-?%}/g)) {
+              const id = m[1].trim()
+              if (id) toolIds.add(id)
+            }
+          } catch {}
+        }
+        let wfFiles: string[] = []
+        try {
+          wfFiles = fs
+            .readdirSync(path.join(lessonDir, 'workflows'))
+            .filter((f) => f.endsWith('.ga'))
+            .sort()
+        } catch {}
+        for (const wf of wfFiles) {
+          try {
+            extractWorkflowToolIds(
+              JSON.parse(fs.readFileSync(path.join(lessonDir, 'workflows', wf), 'utf8')),
+              toolIds,
+            )
+          } catch {}
+        }
+        if (toolIds.size) {
+          const calc = calculateSupportedServers(
+            serverInventory,
+            [...toolIds].sort(),
+            usegalaxyServers,
+            usegalaxyUrls,
+          )
+          if (calc) {
+            if (hasTutorial) {
+              data.supportedServersByPath[`topics/${topicName}/tutorials/${slug}/tutorial.md`] = calc
+            }
+            if (hasSlides) {
+              data.supportedServersByPath[`topics/${topicName}/tutorials/${slug}/slides.html`] = calc
+            }
+          }
+        }
+      }
       // index tutorials by contributor (authorship + contributors)
       const ids = new Set<string>()
       const collect = (v: any) => {
@@ -1012,6 +1354,31 @@ export function scanSite(root: string): GtnData {
         : locRaw && typeof locRaw === 'object'
           ? [locRaw.name, locRaw.address].filter(Boolean).join(', ') || undefined
           : undefined
+    // Program tutorial refs ("topic/slug"), mirroring
+    // get_upcoming_events (_plugins/gtn.rb L718-724): flatten
+    // program[].tutorials[], drop `type: custom` entries, map to
+    // "<topic>/<name>", sort+uniq. Malformed shapes are skipped.
+    let evTopics: string[] | undefined
+    let evTutorialSlugs: string[] | undefined
+    let evTutorialRefs: string[] | undefined
+    if (Array.isArray(fm.program)) {
+      const refs = new Set<string>()
+      for (const section of fm.program) {
+        if (!section || typeof section !== 'object' || !Array.isArray(section.tutorials)) continue
+        for (const x of section.tutorials) {
+          if (!x || typeof x !== 'object' || x.type === 'custom') continue
+          const tName = typeof x.name === 'string' ? x.name.trim() : ''
+          const tTopic = typeof x.topic === 'string' ? x.topic.trim() : ''
+          if (!/^[\w-]+$/.test(tName) || !/^[\w-]+$/.test(tTopic)) continue
+          refs.add(`${tTopic}/${tName}`)
+        }
+      }
+      if (refs.size) {
+        evTutorialRefs = [...refs].sort()
+        evTopics = [...new Set(evTutorialRefs.map((r) => r.split('/')[0]))]
+        evTutorialSlugs = [...new Set(evTutorialRefs.map((r) => r.split('/')[1]))]
+      }
+    }
     eventItems.push({
       title: String(fm.title || path.basename(file)),
       dateStart: dateStr(fm.date_start),
@@ -1026,10 +1393,23 @@ export function scanSite(root: string): GtnData {
         ? stripHtml(String(fm.description)).slice(0, 240)
         : undefined,
       tags: Array.isArray(fm.tags) ? fm.tags.map(String) : undefined,
+      topics: evTopics,
+      tutorialSlugs: evTutorialSlugs,
+      tutorialRefs: evTutorialRefs,
     })
   }
   eventItems.sort((a, b) => a.dateStart.localeCompare(b.dateStart))
   data.eventsAll = eventItems
+  // Index events by referenced tutorial for the
+  // upcoming-events-on-a-tutorial consumer (get_upcoming_events_for_this).
+  // Only events with program tutorial refs are included.
+  for (const e of eventItems) {
+    if (!e.tutorialRefs?.length) continue
+    const summary: EventSummaryLite = { title: e.title, url: e.url, dateStart: e.dateStart }
+    for (const ref of e.tutorialRefs) {
+      ;(data.eventsForTutorial[ref] ||= []).push(summary)
+    }
+  }
   data.events = eventItems.filter((e) => (e.dateEnd || e.dateStart) >= today).slice(0, 5)
 
   // supported Galaxy servers (nav dropdown)
@@ -1070,8 +1450,13 @@ export function scanSite(root: string): GtnData {
   )
 
   // funders (grants + organisations) with avatar resolution mirroring
-  // _plugins/gtn.rb fetch_entity_avatar_url
-  const loadFunders = (file: string) => {
+  // _plugins/gtn.rb fetch_entity_avatar_url. The output shape is the
+  // long-standing merged list; each entry now also carries `kind`
+  // recording which source file it came from. Joined years are kept
+  // aside for the yearly aggregates (grants/organisations are dated
+  // by their `joined` field there, as in Jekyll).
+  const funderJoinedYear = new Map<string, string>()
+  const loadFunders = (file: string, kind: Funder['kind']) => {
     try {
       const y = parseYaml(fs.readFileSync(path.join(root, file), 'utf8')) as any
       if (!y || typeof y !== 'object') return
@@ -1096,12 +1481,15 @@ export function scanSite(root: string): GtnData {
           url: ent.url ? String(ent.url) : undefined,
           avatar,
           statement: ent.funding_statement ? stripHtml(String(ent.funding_statement)) : undefined,
+          kind,
         })
+        const jy = ent.joined ? String(ent.joined).slice(0, 4) : ''
+        if (/^\d{4}$/.test(jy)) funderJoinedYear.set(id, jy)
       }
     } catch {}
   }
-  loadFunders('GRANTS.yaml')
-  loadFunders('ORGANISATIONS.yaml')
+  loadFunders('GRANTS.yaml', 'grant')
+  loadFunders('ORGANISATIONS.yaml', 'organisation')
 
   // by-tag synthetic topics + tag-based metadata topics (mirrors
   // _plugins/by-tag-pages.rb and synthetic tag_based topics)
@@ -1137,7 +1525,166 @@ export function scanSite(root: string): GtnData {
 
   const gitHist = gitHistory(root)
   data.gitDates = gitHist.dates
-  data.ratingsByPath = loadRatingsByPath(root)
+  const feedbackByPath = loadFeedbackByPath(root)
+  data.ratingsByPath = feedbackByPath.ratingsByPath
+  data.feedbackResponsesByPath = feedbackByPath.feedbackResponsesByPath
+
+  // Per-topic materials-by-year aggregates, mirroring
+  // _all_date_sorted_resources + list/count_topic_materials_yearly in
+  // _plugins/jekyll-topic-filter.rb (L1300-1422, L1581-1615) and the
+  // bucket list in _layouts/community.html L13. File-backed buckets
+  // are keyed by gitDates pub year (Jekyll's PublicationTimes); years
+  // are clamped to 2015..current (Jekyll fills 2015..today, future
+  // dated items excluded) and stored sparsely. Recordings are dated
+  // by their recording date and contributors/grants/organisations by
+  // their `joined` year, as in Jekyll. Workflows (.ga files are not
+  // in the md/html gitDates index) use their tutorial's pub year.
+  // Attribution mirrors Jekyll's tag plumbing: own-topic tutorials /
+  // slides / recordings / workflows, events+news+pathways by tag
+  // (pathways also by their topics list), faqs under the topic,
+  // contributors+funders via the topic's tutorial authorship/funding.
+  {
+    const buckets = [
+      'news',
+      'events',
+      'learning-pathways',
+      'tutorials',
+      'slides',
+      'recordings',
+      'faqs',
+      'workflows',
+      'grants',
+      'organisations',
+      'contributors',
+    ] as const
+    const maxYear = new Date().getFullYear()
+    const yearOf = (rel: string): string | null => {
+      const pub = data.gitDates[rel]?.pub || ''
+      const m = pub.match(/^(\d{4})/)
+      if (!m) return null
+      const y = Number(m[1])
+      if (y > maxYear) return null
+      return String(Math.max(2015, y))
+    }
+    const yearOfDate = (d: string): string | null => {
+      const m = String(d || '').match(/^(\d{4})/)
+      if (!m) return null
+      const y = Number(m[1])
+      if (y > maxYear) return null
+      return String(Math.max(2015, y))
+    }
+    for (const topic of Object.values(data.topics)) {
+      if (topic.hidden) continue
+      const topicName = topic.name
+      const counts = new Map<string, Map<string, number>>()
+      const bump = (bucket: string, year: string | null) => {
+        if (!year) return
+        let byYear = counts.get(bucket)
+        if (!byYear) counts.set(bucket, (byYear = new Map()))
+        byYear.set(year, (byYear.get(year) || 0) + 1)
+      }
+      // Tutorials of this topic (deduped by link for tag-based lists).
+      const lites: TutorialLite[] = []
+      {
+        const seen = new Set<string>()
+        for (const lite of data.tutorialsByTopic[topicName] || []) {
+          if (seen.has(lite.link)) continue
+          seen.add(lite.link)
+          lites.push(lite)
+        }
+      }
+      const fundingIds = new Set<string>()
+      for (const lite of lites) {
+        for (const f of lite.funding || []) fundingIds.add(f)
+        const tutRel = `topics/${lite.topic}/tutorials/${lite.slug}/tutorial.md`
+        const slidesRel = `topics/${lite.topic}/tutorials/${lite.slug}/slides.html`
+        const tutYear = yearOf(tutRel)
+        if (lite.handsOn) bump('tutorials', tutYear)
+        if (lite.slides) bump('slides', yearOf(slidesRel) || tutYear)
+        if (lite.workflows?.length) {
+          const wfYear = tutYear || yearOf(slidesRel)
+          if (wfYear) {
+            let byYear = counts.get('workflows')
+            if (!byYear) counts.set('workflows', (byYear = new Map()))
+            byYear.set(wfYear, (byYear.get(wfYear) || 0) + lite.workflows.length)
+          }
+        }
+        for (const ds of recordingDatesByTutorial.get(`${lite.topic}/${lite.slug}`) || []) {
+          bump('recordings', yearOfDate(ds))
+        }
+      }
+      // Contributors of this topic's tutorials, by joined year.
+      {
+        const ids = new Set<string>()
+        for (const [cid, entries] of Object.entries(data.byContributor)) {
+          if (entries.some((e) => e.topic === topicName)) ids.add(cid)
+        }
+        for (const cid of ids) {
+          const c = data.contributors[cid]
+          if (c?.joined) bump('contributors', yearOfDate(c.joined))
+        }
+      }
+      // Grants/organisations funding this topic's tutorials.
+      for (const f of data.funders) {
+        if (!fundingIds.has(f.id)) continue
+        bump(f.kind === 'grant' ? 'grants' : 'organisations', funderJoinedYear.get(f.id) ? yearOfDate(funderJoinedYear.get(f.id)!) : null)
+      }
+      // News + events carry the topic as a tag (Jekyll bucket tags).
+      for (const n of data.newsAll) {
+        if (!(n.tags || []).includes(topicName)) continue
+        const rel = n.url.replace(/^\//, '').replace(/\.html$/, '.md')
+        bump('news', yearOf(rel) || yearOfDate(n.date))
+      }
+      for (const e of data.eventsAll) {
+        if (!(e.tags || []).includes(topicName)) continue
+        const rel = e.url.replace(/^\//, '').replace(/\.html$/, '.md')
+        bump('events', yearOf(rel) || yearOfDate(e.dateStart))
+      }
+      // Learning pathways: topics list (authoritative in the scan)
+      // or a matching tag (Jekyll bucket tags).
+      for (const p of data.pathways) {
+        if (p.draft) continue
+        if (!(p.topics || []).includes(topicName) && !(p.tags || []).includes(topicName)) continue
+        bump('learning-pathways', yearOf(`learning-pathways/${p.name}.md`))
+      }
+      // FAQs owned by the topic: layout `faq` pages under
+      // topics/<topic>/.../faqs/ (and faqs/<topic>/, whose Jekyll
+      // bucket tag is likewise the topic name).
+      for (const faqRoot of [
+        path.join(root, 'topics', topicName),
+        path.join(root, 'faqs', topicName),
+      ]) {
+        for (const file of walk(faqRoot, '.md')) {
+          const rel = path.relative(root, file).split(path.sep).join('/')
+          if (!rel.includes('/faqs/')) continue
+          if (String(readFm(file).layout || '') !== 'faq') continue
+          bump('faqs', yearOf(rel))
+        }
+      }
+      if (!counts.size) continue
+      const materialsByYear: Record<string, Record<string, number>> = {}
+      const cumulativeByYear: Record<string, Record<string, number>> = {}
+      for (const bucket of buckets) {
+        const byYear = counts.get(bucket)
+        if (!byYear?.size) continue
+        const years = [...byYear.keys()].sort()
+        const sparse: Record<string, number> = {}
+        const cumulative: Record<string, number> = {}
+        let running = 0
+        for (const y of years) {
+          sparse[y] = byYear.get(y)!
+          running += byYear.get(y)!
+          cumulative[y] = running
+        }
+        materialsByYear[bucket] = sparse
+        cumulativeByYear[bucket] = cumulative
+      }
+      if (Object.keys(materialsByYear).length) {
+        topic.materialsByYear = materialsByYear
+        topic.cumulativeByYear = cumulativeByYear
+      }
+    }
+  }
 
   // Homepage hero illustrations are referenced by URL from HomeSections
   // (not bundled imports, so sparse trees without assets/images build);
