@@ -1359,6 +1359,205 @@ function setGenFile(map: GenFileMap, path: string, content: string | Buffer) {
   map.set(path, { content, contentType })
 }
 
+/* ---------------- api.rb L109/L115/L118 + gtn/metrics.rb ---------------- */
+function toPrometheusGen(attrs: Record<string, any>): string {
+  const entries = Object.entries(attrs)
+  return entries.length ? `{${entries.map(([k, v]) => `${k}="${v}"`).join(',')}}` : ''
+}
+function histogramDatesGen(values: number[]): { value: number; attrs: Record<string, any> }[] {
+  const bins = [1, 7, 28, 90, 365, 365 * 2, 365 * 3, 365 * 5, Infinity]
+  let last = 0
+  return bins.map((bin) => {
+    const count = values.filter((x) => last <= x && x < bin).length
+    last = bin
+    return { value: count, attrs: { le: bin === Infinity ? '+Inf' : String(bin) } }
+  })
+}
+function segmentGen(values: Record<string, any>[], attr: string): { value: number; attrs: Record<string, any> }[] {
+  return [
+    { value: values.filter((v) => attr in v).length, attrs: { [attr]: true } },
+    { value: values.filter((v) => !(attr in v)).length, attrs: { [attr]: false } },
+  ]
+}
+function daysSinceYmdGen(ymd: string): number | null {
+  const t = Date.parse(`${ymd}T00:00:00Z`)
+  return Number.isFinite(t) ? (Date.now() - t) / 86400000 : null
+}
+function buildMetricsTextGen(
+  ctx: GenCtx,
+  mats: ReturnType<typeof buildMaterialsGen>,
+  topTools: Record<string, any>,
+): string {
+  const { root } = ctx
+  // gtn_pages_total: segment_page_by_key(site.pages, 'layout'). VP page
+  // inventory is approximated from the scan: tutorial/slides layouts from
+  // materials, faq/event/pathway layouts from source frontmatter, topic
+  // pages from the scan's topic map, and generated layouts (by_tool /
+  // contributor_* / workflow / workflow-list / recordings / redirect)
+  // from the API builders' counts. News posts are Jekyll collection docs,
+  // not site.pages, and are excluded upstream (no `news` layout key).
+  const counts = new Map<string, number>()
+  const bump = (layout: string, n = 1) => counts.set(layout, (counts.get(layout) || 0) + n)
+  for (const m of mats.all) {
+    if (m.handsOn) bump(String(m.tutFm.layout || 'tutorial_hands_on'))
+    if (m.slides) bump(String(m.sliFm.layout || 'tutorial_slides'))
+  }
+  let faqCount = 0
+  for (const rel of walkGenFiles(root, 'faqs', ['.md'])) {
+    const l = String(readFmGen(ctx, rel).fm.layout || '')
+    bump(l)
+    if (l === 'faq') faqCount++
+  }
+  for (const rel of walkGenFiles(root, 'topics', ['.md']).filter(
+    (r) => r.includes('/faqs/') && r.endsWith('/faqs/index.md'),
+  )) {
+    bump(String(readFmGen(ctx, rel).fm.layout || 'faq-page'))
+  }
+  // Tutorial-local FAQ snippets (topics/**/faqs/*.md, layout: faq) are
+  // site.pages upstream and make up roughly half of gtn_faqs_total.
+  for (const rel of walkGenFiles(root, 'topics', ['.md']).filter(
+    (r) => r.includes('/faqs/') && !r.endsWith('/faqs/index.md'),
+  )) {
+    const l = String(readFmGen(ctx, rel).fm.layout || '')
+    bump(l)
+    if (l === 'faq') faqCount++
+  }
+  for (const rel of walkGenFiles(root, 'events', ['.md']))
+    bump(String(readFmGen(ctx, rel).fm.layout || ''))
+  for (const rel of walkGenFiles(root, 'learning-pathways', ['.md']))
+    bump(String(readFmGen(ctx, rel).fm.layout || ''))
+  try {
+    for (const e of fs.readdirSync(path.join(root)).sort()) {
+      if (!e.endsWith('.md') || !fs.statSync(path.join(root, e)).isFile()) continue
+      bump(String(readFmGen(ctx, e).fm.layout || ''))
+    }
+  } catch {}
+  bump('topic', Object.keys(ctx.data.topics || {}).length)
+  const pfoTotal =
+    Object.keys(ctx.contributorsRaw).length +
+    Object.keys(ctx.orgsRaw).length +
+    Object.keys(ctx.grantsRaw).length
+  bump('contributor_index', pfoTotal)
+  bump('contributor_card', pfoTotal)
+  bump('by_tool', Object.keys(topTools || {}).length)
+  let workflowCount = 0
+  let workflowListCount = 0
+  let recordingsCount = 0
+  for (const m of mats.all) {
+    workflowCount += m.workflowInfos?.length || 0
+    if (m.workflowInfos?.length) workflowListCount++
+    const hasRec =
+      (Array.isArray(m.tutFm.recordings) && m.tutFm.recordings.length) ||
+      (Array.isArray(m.tutFm.slide_recordings) && m.tutFm.slide_recordings.length) ||
+      (Array.isArray(m.sliFm.recordings) && m.sliFm.recordings.length) ||
+      m.sliFm.video === true ||
+      m.sliFm.video === 'true'
+    if (hasRec) recordingsCount++
+  }
+  bump('workflow', workflowCount)
+  bump('workflow-list', workflowListCount)
+  bump('recordings', recordingsCount)
+  // Redirect pages upstream come from jekyll-redirect-from (per-page
+  // redirect_from) plus the shortlink generator; approximate with the
+  // emitted shortlink count (id + name + misc entries).
+  bump(
+    'redirect',
+    Object.keys(ctx.shortlinks.id || {}).length +
+      Object.keys(ctx.shortlinks.name || {}).length +
+      walkGenFiles(root, 'short', ['.md', '.html']).length,
+  )
+  const pagesTotal = [...counts.entries()]
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([layout, n]) => ({ value: n, attrs: { layout } }))
+  const tutorials = mats.all.filter((m) => m.handsOn)
+  const now = new Date()
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  const projectYears =
+    Math.round((todayUtc - Date.parse('2015-06-29T00:00:00Z')) / 86400000) / 365
+  const notHallNo = (v: any) => v && typeof v === 'object' && v.halloffame !== 'no'
+  const contributorVals = Object.values<any>(ctx.contributorsRaw).filter(notHallNo)
+  const joinAges = contributorVals
+    .map((c) => {
+      // joined is "YYYY-MM" in CONTRIBUTORS.yaml (Ruby appends "-01").
+      const jm = String(c.joined ?? '').match(/^(\d{4}-\d{2})(?:-(\d{2}))?/)
+      if (!jm) return null
+      return daysSinceYmdGen(jm[2] ? `${jm[1]}-${jm[2]}` : `${jm[1]}-01`)
+    })
+    .filter((x): x is number => x !== null)
+  const metrics: { name: string; help: string; type: string; value: any }[] = [
+    { name: 'gtn_pages_total', help: 'Total number of Pages', type: 'counter', value: pagesTotal },
+    {
+      name: 'gtn_contributors_total',
+      help: 'Total number of contributors',
+      type: 'counter',
+      value: segmentGen(contributorVals, 'orcid'),
+    },
+    {
+      name: 'gtn_organisations_total',
+      help: 'Total number of organisations',
+      type: 'counter',
+      value: segmentGen(Object.values<any>(ctx.orgsRaw).filter(notHallNo), 'orcid'),
+    },
+    {
+      name: 'gtn_grants_total',
+      help: 'Total number of grants',
+      type: 'counter',
+      value: segmentGen(Object.values<any>(ctx.grantsRaw).filter(notHallNo), 'orcid'),
+    },
+    {
+      name: 'gtn_tutorials_total',
+      help: 'Total number of Hands-on Tutorials',
+      type: 'counter',
+      value: tutorials.length,
+    },
+    { name: 'gtn_faqs_total', help: 'Total number of FAQs', type: 'counter', value: faqCount },
+    {
+      name: 'gtn_project_years_total',
+      help: 'Total years of project lifetime',
+      type: 'counter',
+      value: projectYears,
+    },
+    {
+      name: 'tutorial_update_age_days',
+      help:
+        'How recently was every single Hands-on Tutorial touched within the GTN, grouped by days since last edited.',
+      type: 'histogram',
+      value: histogramDatesGen(
+        tutorials.map((m) => (m.mod ? daysSinceYmdGen(m.mod) : null)).filter((x): x is number => x !== null),
+      ),
+    },
+    {
+      name: 'tutorial_published_age_days',
+      help:
+        'How recently was every single Hands-on Tutorial published within the GTN, grouped by days since first published.',
+      type: 'histogram',
+      value: histogramDatesGen(
+        tutorials.map((m) => (m.pub ? daysSinceYmdGen(m.pub) : null)).filter((x): x is number => x !== null),
+      ),
+    },
+    {
+      name: 'contributor_join_age_days',
+      help: 'When did contributors join? Buckets of their ages by days since joined.',
+      type: 'histogram',
+      value: histogramDatesGen(joinAges),
+    },
+  ]
+  return (
+    metrics
+      .map((m) => {
+        let out = `# HELP ${m.name} ${m.help}\n# TYPE ${m.name} ${m.type}\n`
+        if (Array.isArray(m.value)) {
+          for (const v of m.value) out += `${m.name}${toPrometheusGen(v.attrs)} ${v.value}\n`
+        } else {
+          out += `${m.name} ${m.value}\n`
+        }
+        return out
+      })
+      .join('\n') + '\n'
+  )
+}
+
 function buildApiFilesGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen>, topTools: Record<string, any>): GenFileMap {
   const map: GenFileMap = new Map()
   const { root } = ctx
@@ -1503,10 +1702,13 @@ function buildApiFilesGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen
   }
   setGenFile(map, 'api/toolcats.json', compact(ctx.toolcats ?? null))
   setGenFile(map, 'api/toolshed-revisions.json', compact(ctx.toolshedRevisions ?? null))
-  // --- swagger / version ---
+  // --- swagger / version / configuration / bibliography / metrics ---
+  // (api.rb L109-L118: configuration.json = site.config minus cached_*;
+  // gtn.bib = cached_global_bib; metrics = Gtn::Metrics Prometheus text)
   try {
     setGenFile(map, 'api/swagger.json', fs.readFileSync(path.join(root, 'api/swagger.json'), 'utf8'))
   } catch {}
+  let versionInfo: Record<string, any> = {}
   try {
     const head = execSync('git rev-parse HEAD', { cwd: root, timeout: 10000 }).toString().trim()
     let tags: string[] = []
@@ -1515,20 +1717,100 @@ function buildApiFilesGen(ctx: GenCtx, mats: ReturnType<typeof buildMaterialsGen
     } catch {}
     const founding = '2015-06-29'
     const age = (Date.now() - Date.parse(founding + 'T00:00:00Z')) / (365.25 * 24 * 3600 * 1000)
-    setGenFile(
-      map,
-      'api/version.json',
-      pretty({
-        git_revision: head || 'none',
-        git_revision_short: (head || 'none').slice(0, 7),
-        gtn_fork: process.env.GTN_FORK || 'galaxyproject',
-        git_tags: tags,
-        git_tags_recent: [...tags].reverse().slice(0, 3),
-        age,
-        founding_date: founding,
-      }),
-    )
+    versionInfo = {
+      git_revision: head || 'none',
+      git_revision_short: (head || 'none').slice(0, 7),
+      gtn_fork: process.env.GTN_FORK || 'galaxyproject',
+      git_tags: tags,
+      git_tags_recent: [...tags].reverse().slice(0, 3),
+      age,
+      founding_date: founding,
+    }
+    setGenFile(map, 'api/version.json', pretty(versionInfo))
   } catch {}
+  try {
+    // Jekyll site.config equivalent: _config.yml values win over the
+    // Jekyll defaults subset below; Gtn::Git version keys are merged
+    // into site.config upstream. Runtime cache keys upstream
+    // (citation_cache, __rendered_notebook_cache, serving) are not
+    // reproduced — they are Jekyll-internal state, not configuration.
+    const cfgRaw: Record<string, any> = loadYamlTop(root, '_config.yml') || {}
+    const configuration: Record<string, any> = {
+      source: '.',
+      destination: './_site',
+      collections_dir: '',
+      cache_dir: '.jekyll-cache',
+      safe: false,
+      markdown_ext: 'markdown,mkdown,mkdn,mkd,md',
+      strict_front_matter: true,
+      show_drafts: null,
+      limit_posts: 0,
+      future: false,
+      unpublished: false,
+      whitelist: [],
+      lsi: false,
+      excerpt_separator: '\n\n',
+      incremental: false,
+      detach: false,
+      port: '4000',
+      host: '127.0.0.1',
+      show_dir_listing: false,
+      paginate_path: '/page:num',
+      permalink: 'date',
+      timezone: null,
+      quiet: false,
+      verbose: false,
+      defaults: [],
+      collections: {
+        posts: { output: true, permalink: '/:categories/:year/:month/:day/:title:output_ext' },
+      },
+      ...cfgRaw,
+      kramdown: {
+        entity_output: 'as_char',
+        smart_quotes: 'lsquo,rsquo,ldquo,rdquo',
+        hard_wrap: false,
+        guess_lang: true,
+        footnote_nr: 1,
+        show_warnings: false,
+        syntax_highlighter_opts: { default_lang: 'plaintext', guess_lang: true },
+        ...(cfgRaw.kramdown && typeof cfgRaw.kramdown === 'object' ? cfgRaw.kramdown : {}),
+      },
+      liquid: {
+        error_mode: 'warn',
+        strict_filters: false,
+        strict_variables: false,
+        ...(cfgRaw.liquid && typeof cfgRaw.liquid === 'object' ? cfgRaw.liquid : {}),
+      },
+      ...versionInfo,
+    }
+    for (const k of Object.keys(configuration)) if (k.startsWith('cached_')) delete configuration[k]
+    setGenFile(map, 'api/configuration.json', pretty(configuration))
+  } catch {}
+  try {
+    // gtn.bib: upstream serializes the BibTeX::Bibliography built from
+    // every *.bib under topics/faqs/learning-pathways/news (scholar.rb
+    // discover_bib, with convert_latex). Raw concatenation preserves
+    // every entry verbatim (formatting/latex conversion differ).
+    const bibFiles = ['topics', 'faqs', 'learning-pathways', 'news'].flatMap((d) =>
+      walkGenFiles(root, d, ['.bib']),
+    )
+    const bibText = bibFiles
+      .map((f) => {
+        try {
+          const t = fs.readFileSync(path.join(root, f), 'utf8')
+          return t.endsWith('\n') ? t : t + '\n'
+        } catch {
+          return ''
+        }
+      })
+      .join('\n')
+    setGenFile(map, 'api/gtn.bib', bibText)
+  } catch {}
+  try {
+    setGenFile(map, 'api/metrics', buildMetricsTextGen(ctx, mats, topTools))
+  } catch (e) {
+    console.error('[gtn] api/metrics generation failed', e)
+  }
   // --- videos index for dev (production videos.json is emitted by the
   // copy plugin's existing block; this matches its shape) ---
   const videos: { id: string; topic: string; title: string }[] = []
@@ -3382,6 +3664,15 @@ export function gtnMdPlugin(root: string) {
       workBody = replaceGtnStatsSnippet(workBody)
       if (relSlash === 'faqs/gtn/gtn_stats.md') workBody = '<StatsDashboard />\n'
 
+      // Generated hall-of-fame stubs embed raw GitHub PR titles as link
+      // text; a title containing e.g. `</td>` breaks Vue template
+      // parsing ("Invalid end tag"). Escape markup chars in link text
+      // on those generated pages only.
+      if (relSlash.startsWith('hall-of-fame/')) {
+        workBody = workBody.replace(/\[([^\]\n]*)\]\(([^)\s]+)/g, (_m, t, d) =>
+          `[${String(t).replace(/</g, '&lt;').replace(/>/g, '&gt;')}](${String(d)}`,
+        )
+      }
       // Missing-asset tolerance (sparse checkouts) is dev/subset-only:
       // production builds let Vite fail on unresolved imports instead.
       let text = fixProseLinks(
@@ -4226,8 +4517,10 @@ function mdToIpynb(md: string, courseVersion: boolean, opts: NbOpts): string {
   let mdFence = false
   let boxDepth = 0
   for (const line of md.split('\n')) {
+    // Ruby: /^```(#{accepted_languages.join('|')})\s*$/ — column-0 only,
+    // so list-indented fences stay in markdown cells (SQL tutorial).
     if (!inCode && boxDepth === 0 && !mdFence) {
-      const m = line.match(/^\s{0,3}```([^\s`]*)\s*$/)
+      const m = line.match(/^```([^\s`]*)\s*$/)
       if (m && accepted.includes(m[1].toLowerCase())) {
         segs.push({ type: 'markdown', lang: '', lines: buf })
         buf = []
@@ -4237,7 +4530,7 @@ function mdToIpynb(md: string, courseVersion: boolean, opts: NbOpts): string {
       }
     }
     if (inCode) {
-      if (/^\s{0,3}```\s*$/.test(line)) {
+      if (/^```\s*$/.test(line)) {
         segs.push({ type: 'code', lang: codeLang, lines: buf })
         buf = []
         inCode = false

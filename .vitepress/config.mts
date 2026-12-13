@@ -4,10 +4,264 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
 import { generateData } from './generate-data.ts'
 import { gtnMdPlugin, copyAbsoluteAssetsPlugin } from './plugins/gtn/index.ts'
-import { onlyTopics } from './gtn-scan.ts'
+import { onlyTopics, parseYamlTolerant, parseFrontmatter } from './gtn-scan.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const data = generateData(root)
+
+/* =====================================================================
+ * JSON-LD helpers mirroring _plugins/jekyll-jsonld.rb (Round-2 parity):
+ * the GTN org object, person/org/funder/grant generators and the
+ * to_pfo dispatcher, plus tutorial-material lookup (program/pathway
+ * sections) for EDAM/objectives/funding aggregation. Raw contributor
+ * collections are read directly (the scan's ContributorMeta drops
+ * affiliations and the org/grant records).
+ * ===================================================================== */
+const GTN_ORG_LD: Record<string, any> = {
+  '@type': 'Organization',
+  'http://purl.org/dc/terms/conformsTo': {
+    '@id': 'https://bioschemas.org/profiles/Organization/0.3-DRAFT',
+    '@type': 'CreativeWork',
+  },
+  id: 'https://training.galaxyproject.org',
+  email: 'galaxytrainingnetwork@gmail.com',
+  name: 'Galaxy Training Network',
+  description:
+    'An organization providing a collection of tutorials developed and maintained by the worldwide Galaxy community',
+  legalName: 'Galaxy Training Network',
+  alternateName: 'GTN',
+  url: 'https://training.galaxyproject.org',
+  logo: 'https://training.galaxyproject.org/training-material/assets/images/GTNLogo1000.png',
+  keywords: ['galaxy', 'bioinformatics', 'training', 'fair', 'accessible'],
+  status: 'active',
+  foundingDate: '2015-06-29',
+}
+const A11Y_LD: Record<string, any> = {
+  accessMode: ['textual', 'visual'],
+  accessModeSufficient: ['textual', 'visual'],
+  accessibilityControl: ['fullKeyboardControl', 'fullMouseControl'],
+  accessibilityFeature: ['alternativeText', 'tableOfContents'],
+  accessibilitySummary:
+    'The text aims to be as accessible as possible. Image descriptions will vary per tutorial, from images being completely inaccessible, to images with good descriptions for non-visual users.',
+}
+function loadRawYamlGen(rel: string): Record<string, any> {
+  try {
+    const y = parseYamlTolerant(fs.readFileSync(path.join(root, rel), 'utf8'))
+    return y && typeof y === 'object' ? y : {}
+  } catch {
+    return {}
+  }
+}
+const RAW_CONTRIBUTORS_LD = loadRawYamlGen('CONTRIBUTORS.yaml')
+const RAW_ORGS_LD = loadRawYamlGen('ORGANISATIONS.yaml')
+const RAW_GRANTS_LD = loadRawYamlGen('GRANTS.yaml')
+
+function idsOfGen(v: any): string[] {
+  return Array.isArray(v)
+    ? v
+        .map((x: any) => String(typeof x === 'object' && x !== null ? x?.userid ?? x?.id ?? '' : x))
+        .filter(Boolean)
+    : v == null
+      ? []
+      : [String(typeof v === 'object' ? (v?.userid ?? v?.id ?? '') : v)].filter(Boolean)
+}
+function fetchEntityLd(id: string): { kind: 'contributor' | 'organisation' | 'grant'; raw: any } {
+  // Gtn::Contributors.fetch priority: contributor > organisation > grant;
+  // unknown ids fall back to a contributor-shaped {name: id} stub.
+  if (Object.prototype.hasOwnProperty.call(RAW_CONTRIBUTORS_LD, id))
+    return { kind: 'contributor', raw: RAW_CONTRIBUTORS_LD[id] || {} }
+  if (Object.prototype.hasOwnProperty.call(RAW_ORGS_LD, id))
+    return { kind: 'organisation', raw: RAW_ORGS_LD[id] || {} }
+  if (Object.prototype.hasOwnProperty.call(RAW_GRANTS_LD, id))
+    return { kind: 'grant', raw: RAW_GRANTS_LD[id] || {} }
+  const scanned = (data as any).contributors?.[id]
+  if (scanned) return { kind: 'contributor', raw: { name: scanned.name, orcid: scanned.orcid, bio: scanned.bio } }
+  return { kind: 'contributor', raw: { name: id } }
+}
+function fetchNameLd(id: string): string {
+  const { raw } = fetchEntityLd(id)
+  return String(raw?.name || (data as any).contributors?.[id]?.name || id)
+}
+function fundingUrlLd(raw: any): string | null {
+  // Gtn::Contributors.fetch_funding_url
+  if (!raw) return null
+  if (!('funding_database' in raw) || raw.funding_database == null) return raw.funding_id ? String(raw.funding_id) : null
+  const fid = String(raw.funding_id ?? '')
+  switch (String(raw.funding_database)) {
+    case 'cordis':
+      return `https://cordis.europa.eu/project/id/${fid}`
+    case 'erasmusplus':
+      return `https://erasmus-plus.ec.europa.eu/projects/search/details/${fid}`
+    case 'ukri':
+      return `https://gtr.ukri.org/projects?ref=${fid}`
+    case 'highergov':
+      return `https://www.highergov.com/contract/${fid}/`
+    case 'dfg':
+      return `https://gepris-extern.dfg.de/gepris/projekt/${fid}?language=en`
+    case 'anr':
+      return `https://anr.fr/${fid}`
+    default:
+      return 'ERROR'
+  }
+}
+const LD_SITE = 'https://training.galaxyproject.org/training-material'
+function genOrgJsonLd(id: string, rawIn?: any): Record<string, any> {
+  const raw = rawIn ?? fetchEntityLd(id).raw
+  const org: Record<string, any> = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    'http://purl.org/dc/terms/conformsTo': {
+      '@id': 'https://bioschemas.org/profiles/Organization/0.3-DRAFT',
+      '@type': 'CreativeWork',
+    },
+    id: `${LD_SITE}/hall-of-fame/${id}/`,
+    name: fetchNameLd(id),
+    description: 'An organization supporting the Galaxy Training Network',
+  }
+  if (raw?.url) org.url = String(raw.url)
+  return org
+}
+function genFunderJsonLd(id: string, rawIn?: any): Record<string, any> {
+  const raw = rawIn ?? fetchEntityLd(id).raw
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    'http://purl.org/dc/terms/conformsTo': {
+      '@id': 'https://bioschemas.org/profiles/Organization/0.3-DRAFT',
+      '@type': 'CreativeWork',
+    },
+    name: fetchNameLd(id),
+    description: String(raw?.funding_statement ?? 'An organization supporting the Galaxy Training Network'),
+    url: String(raw?.url ?? `${LD_SITE}/hall-of-fame/${id}/`),
+    logo: String(raw?.avatar ?? `https://github.com/${id}.png`),
+  }
+}
+function genGrantJsonLd(id: string, rawIn?: any): Record<string, any> {
+  const raw = rawIn ?? fetchEntityLd(id).raw
+  const grant: Record<string, any> = {
+    '@context': 'https://schema.org',
+    '@type': 'Grant',
+    identifier: raw?.funding_id,
+    url: fundingUrlLd(raw) || (raw?.url ? String(raw.url) : undefined),
+    funder: genFunderJsonLd(id, raw),
+  }
+  if (raw && 'start_date' in raw) grant.startDate = ymdLd(raw.start_date)
+  if (raw && 'end_date' in raw) grant.endDate = ymdLd(raw.end_date)
+  return grant
+}
+function genPersonJsonLd(id: string, rawIn?: any): Record<string, any> {
+  const raw = rawIn ?? fetchEntityLd(id).raw
+  const affils: string[] = Array.isArray(raw?.affiliations) ? raw.affiliations.map(String) : []
+  const person: Record<string, any> = {
+    '@context': 'https://schema.org',
+    '@type': 'Person',
+    'http://purl.org/dc/terms/conformsTo': {
+      '@id': 'https://bioschemas.org/profiles/Person/0.3-DRAFT',
+      '@type': 'CreativeWork',
+    },
+    url: `${LD_SITE}/hall-of-fame/${id}/`,
+    mainEntityOfPage: `${LD_SITE}/hall-of-fame/${id}/`,
+    name: fetchNameLd(id),
+    image: `https://avatars.githubusercontent.com/${id}`,
+    description: raw?.bio ? String(raw.bio) : 'A contributor to the GTN project.',
+    memberOf: [GTN_ORG_LD, ...affils.map((o) => genOrgJsonLd(o))],
+  }
+  if (raw?.orcid) {
+    const orc = `https://orcid.org/${String(raw.orcid).replace(/^https:\/\/orcid\.org\//, '')}`
+    person.identifier = orc
+    person['@id'] = orc
+  }
+  return person
+}
+/** to_pfo_jsonld (jekyll-jsonld.rb L227): person > grant > org. */
+function toPfoJsonLd(id: string): Record<string, any> {
+  const key = String(id)
+  if (Object.prototype.hasOwnProperty.call(RAW_CONTRIBUTORS_LD, key) || (data as any).contributors?.[key])
+    return genPersonJsonLd(key)
+  if (Object.prototype.hasOwnProperty.call(RAW_GRANTS_LD, key)) return genGrantJsonLd(key)
+  return genOrgJsonLd(key)
+}
+function ymdLd(v: any): string {
+  if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString().slice(0, 10)
+  const m = String(v ?? '').match(/^(\d{4}-\d{2}-\d{2})/)
+  return m ? m[1] : ''
+}
+const materialFmCacheLd = new Map<string, Record<string, any>>()
+function materialFmLd(topic: string, slug: string): Record<string, any> {
+  const key = `${topic}/${slug}`
+  if (materialFmCacheLd.has(key)) return materialFmCacheLd.get(key)!
+  let fm: Record<string, any> = {}
+  for (const name of ['tutorial.md', 'slides.html']) {
+    try {
+      fm = parseFrontmatter(
+        fs.readFileSync(path.join(root, 'topics', topic, 'tutorials', slug, name), 'utf8'),
+      ).fm || {}
+      break
+    } catch {}
+  }
+  materialFmCacheLd.set(key, fm)
+  return fm
+}
+/** EDAM terms + objectives + funding ids over program/pathway tutorials,
+ *  mirroring generate_event_jsonld/generate_learning_pathway_jsonld:
+ *  skip custom entries (Ruby: `tutorial.key?('custom')`, plus nil-topic
+ *  fetch misses), collect material edam_ontology/objectives/funding. */
+function programMaterialsLd(sections: any): {
+  about: any[]
+  teaches: string[]
+  funder: any[]
+  funding: any[]
+} {
+  const edam = new Map<string, any>()
+  const teaches: string[] = []
+  const funderIds: string[] = []
+  const grantIds: string[] = []
+  if (Array.isArray(sections)) {
+    for (const section of sections) {
+      if (!section || typeof section !== 'object' || !Array.isArray(section.tutorials)) continue
+      for (const t of section.tutorials) {
+        if (!t || typeof t !== 'object' || t.custom !== undefined || t.type === 'custom') continue
+        const topic = typeof t.topic === 'string' ? t.topic.trim() : ''
+        const name = typeof t.name === 'string' ? t.name.trim() : ''
+        if (!topic || !name) continue
+        const fm = materialFmLd(topic, name)
+        for (const term of Array.isArray(fm.edam_ontology) ? fm.edam_ontology.map(String) : []) {
+          if (!edam.has(term))
+            edam.set(term, {
+              '@type': 'DefinedTerm',
+              '@id': `http://edamontology.org/${term}`,
+              inDefinedTermSet: 'http://edamontology.org',
+              termCode: term,
+            })
+        }
+        if (Array.isArray(fm.objectives))
+          for (const o of fm.objectives) if (o != null) teaches.push(String(o))
+        for (const fid of idsOfGen(fm.contributions?.funding)) {
+          if (Object.prototype.hasOwnProperty.call(RAW_GRANTS_LD, fid)) {
+            if (!grantIds.includes(fid)) grantIds.push(fid)
+          } else if (!funderIds.includes(fid)) funderIds.push(fid)
+        }
+      }
+    }
+  }
+  return {
+    about: [...edam.values()],
+    teaches,
+    funder: funderIds.map((x) => toPfoJsonLd(x)),
+    funding: grantIds.map((x) => toPfoJsonLd(x)),
+  }
+}
+function syllabusSectionsLd(sections: any): any[] | undefined {
+  if (!Array.isArray(sections)) return undefined
+  const out = sections
+    .filter((s: any) => s && typeof s === 'object' && s.section != null)
+    .map((s: any) => ({
+      '@type': 'Syllabus',
+      name: String(s.section),
+      description: s.description != null ? String(s.description) : null,
+    }))
+  return out.length ? out : undefined
+}
 
 // Sparse/subset builds: GTN_ONLY_TOPIC=sequence-analysis excludes all
 // other topics from the build (pair with a sparse checkout so the files
@@ -233,27 +487,29 @@ export default defineConfig({
     // Dublin Core (generate_dublin_core in jekyll-jsonld.rb)
     const relPath = String(ctx.pageData?.relativePath || ctx.pageData?.filePath || '').replace(/^\.\//, '')
     const gd = (data as any).gitDates?.[relPath]
-    const idsOf = (v: any): string[] =>
-      Array.isArray(v)
-        ? v.map((x: any) => String(typeof x === 'object' && x !== null ? x?.userid ?? x?.id ?? '' : x)).filter(Boolean)
-        : v == null
-          ? []
-          : [String(v)]
     const authorIds =
-      'contributors' in fm ? idsOf(fm.contributors) : idsOf(fm.contributions?.authorship)
-    const dc: [string, string][] = [
+      'contributors' in fm ? idsOfGen(fm.contributors) : idsOfGen(fm.contributions?.authorship)
+    // Hall-of-fame pages (generated stubs hall-of-fame/<id>/index.md):
+    // author-page.rb titles them "GTN Contributor: <name>".
+    const hofMatch = page.match(/^hall-of-fame\/([^/]+)\/(?:index\.html)?$/)
+    const hofId = hofMatch ? hofMatch[1] : ''
+    const dcTitle = hofId ? `GTN Contributor: ${fetchNameLd(hofId) || titleRaw}` : titleRaw
+    const dc: [string, string, (string | undefined)?][] = [
       ['DC.identifier', 'https://github.com/galaxyproject/training-material'],
       ['DC.type', 'text'],
-      ['DC.title', titleRaw],
+      ['DC.title', dcTitle],
       ['DC.publisher', 'Galaxy Training Network'],
     ]
     if (gd?.mod || gd?.pub) dc.push(['DC.date', String(gd.mod || gd.pub)])
-    for (const id of authorIds) {
+    // VitePress mergeHead dedupes <meta> by name (last wins), collapsing
+    // repeated DC.creator tags to one; a unique id per tag preserves
+    // every creator, as on the old site.
+    authorIds.forEach((id, i) => {
       const person = (data as any).contributors?.[id]
-      dc.push(['DC.creator', String(person?.name || id)])
-    }
-    for (const [name, content] of dc) {
-      if (content) head.push(['meta', { name, content }])
+      dc.push(['DC.creator', String(person?.name || fetchNameLd(id)), `dc-creator-${i}`])
+    })
+    for (const [name, content, idAttr] of dc) {
+      if (content) head.push(['meta', idAttr ? { name, content, id: idAttr } : { name, content }])
     }
     // JSON-LD LearningResource for hands-on tutorials (simplified
     // port of material.jsonld/to_jsonld: core Bioschemas fields).
@@ -303,6 +559,220 @@ export default defineConfig({
       if (kw.length) ld.keywords = kw.join(', ')
       if (description) ld.description = description.slice(0, 1000)
       head.push(['script', { type: 'application/ld+json' }, JSON.stringify(ld)])
+    }
+    // JSON-LD Course for events (generate_event_jsonld; _layouts/event.html
+    // suppresses it for external events via `unless event.external`).
+    if (layout === 'event' && !fm.external) {
+      const mats = programMaterialsLd(fm.program)
+      const startDate = ymdLd(fm.date_start)
+      const endDate = ymdLd(fm.date_end)
+      const fundingIds = idsOfGen(fm.contributions?.funding)
+      const ld: Record<string, any> = {
+        '@context': 'https://schema.org',
+        '@type': 'Course',
+        url: canonical,
+        name: titleRaw,
+        keywords: Array.isArray(fm.tags) ? fm.tags.map(String) : [],
+        description: fm.description != null ? String(fm.description) : undefined,
+        about: mats.about,
+        audience: fm.audience != null ? String(fm.audience) : null,
+        courseMode: fm.mode != null ? String(fm.mode) : undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        organizer: idsOfGen(fm.contributions?.organisers).map((x) => toPfoJsonLd(x)),
+        location: fm.location,
+        teaches: mats.teaches,
+        availableLanguage: ['en'],
+        inLanguage: ['en'],
+        funder: fundingIds
+          .filter((x) => !Object.prototype.hasOwnProperty.call(RAW_GRANTS_LD, x))
+          .map((x) => toPfoJsonLd(x)),
+        funding: fundingIds
+          .filter((x) => Object.prototype.hasOwnProperty.call(RAW_GRANTS_LD, x))
+          .map((x) => toPfoJsonLd(x)),
+        publisher: GTN_ORG_LD,
+        provider: GTN_ORG_LD,
+        syllabusSections: syllabusSectionsLd(fm.program),
+      }
+      if (gd?.mod) ld.dateModified = gd.mod
+      if (gd?.pub) ld.datePublished = gd.pub
+      if (fm.cover) {
+        const c = String(fm.cover)
+        ld.image = [/^https?:\/\//.test(c) ? c : `${SITE}/${c.replace(/^\//, '')}`]
+      }
+      let offer: Record<string, any> | undefined
+      const cost = fm.cost != null ? String(fm.cost) : ''
+      if (cost && cost.toLowerCase() === 'free') {
+        ld.isAccessibleForFree = true
+        offer = {
+          '@type': 'Offer',
+          price: 0,
+          priceCurrency: 'EUR',
+          category: 'Free',
+          isAccessibleForFree: true,
+        }
+      } else if (cost) {
+        ld.isAccessibleForFree = false
+        const [price, currency] = cost.split(/\s+/)
+        offer = {
+          '@type': 'Offer',
+          price,
+          priceCurrency: currency,
+          isAccessibleForFree: false,
+          category: 'Paid',
+        }
+      }
+      let courseDays = 1
+      if (startDate && endDate) {
+        const d = Math.round((Date.parse(endDate) - Date.parse(startDate)) / 86400000)
+        if (d >= 1) courseDays = d
+      }
+      ld.hasCourseInstance = [
+        {
+          '@type': 'CourseInstance',
+          courseMode: fm.mode != null ? String(fm.mode) : undefined,
+          offers: offer,
+          instructor: idsOfGen(fm.contributions?.instructors).map((x) => toPfoJsonLd(x)),
+          isAccessibleForFree: ld.isAccessibleForFree,
+          courseSchedule: {
+            '@type': 'Schedule',
+            startDate: startDate || undefined,
+            endDate: endDate || startDate || undefined,
+            repeatCount: courseDays,
+            repeatFrequency: 'daily',
+          },
+          courseWorkload: `P${courseDays}D`,
+        },
+      ]
+      if (offer) ld.offers = [offer]
+      const loc = fm.location
+      if (loc && typeof loc === 'object' && !Array.isArray(loc) && Object.keys(loc).length > 1) {
+        ld.location = {
+          '@type': 'Place',
+          name: loc.name != null ? String(loc.name) : undefined,
+          address: {
+            '@type': 'PostalAddress',
+            streetAddress: loc.address != null ? String(loc.address) : null,
+            addressLocality: loc.city != null ? String(loc.city) : null,
+            addressRegion: loc.region != null ? String(loc.region) : null,
+            postalCode: loc.postcode != null ? String(loc.postcode) : null,
+            addressCountry: loc.country != null ? String(loc.country) : null,
+          },
+        }
+      }
+      head.push(['script', { type: 'application/ld+json' }, JSON.stringify(ld)])
+    }
+    // JSON-LD BlogPosting for news posts (generate_news_jsonld).
+    if (layout === 'news') {
+      // ctx.content is the full SSR layout; extract the article body
+      // (the <div> inside the vp-doc main container) to mirror Jekyll's
+      // page.content used by generate_news_jsonld.
+      let bodyHtml = String((ctx as any).content || '').replace(/ data-v-[a-z0-9]+/g, '')
+      const docStart = bodyHtml.indexOf('class="vp-doc _')
+      if (docStart > -1) {
+        const innerStart = bodyHtml.indexOf('<div>', docStart)
+        if (innerStart > -1) {
+          let depth = 0
+          let end = -1
+          const tagRe = /<\/?div\b[^>]*>/g
+          tagRe.lastIndex = innerStart
+          let tm: RegExpExecArray | null
+          while ((tm = tagRe.exec(bodyHtml))) {
+            if (tm[0].startsWith('</')) depth--
+            else depth++
+            if (depth === 0) {
+              end = tm.index
+              break
+            }
+          }
+          if (end > innerStart) bodyHtml = bodyHtml.slice(innerStart + 5, end)
+        }
+      }
+      const excerpt = bodyHtml.slice(0, 101).replace(/\n/g, ' ')
+      const fileDate = (srcPage.match(/(\d{4}-\d{2}-\d{2})-/) || [])[1] || ''
+      const datePublished = ymdLd(fm.date) || fileDate || gd?.pub || ''
+      const ld: Record<string, any> = {
+        '@context': 'https://schema.org',
+        '@type': 'BlogPosting',
+        url: canonical,
+        name: titleRaw,
+        headline: excerpt,
+        keywords: Array.isArray(fm.tags) ? fm.tags.map(String) : [],
+        description: excerpt,
+        articleBody: bodyHtml,
+        datePublished: datePublished || undefined,
+        dateModified: gd?.mod || datePublished || undefined,
+        author: authorIds.map((x) => toPfoJsonLd(x)),
+        publisher: GTN_ORG_LD,
+        // Ruby omits baseurl here ("#{site.url}#{page.url}"); mirrored.
+        mainEntityOfPage: {
+          '@type': 'WebPage',
+          '@id': `https://training.galaxyproject.org${canonicalPath}`,
+        },
+        image: {
+          '@type': 'ImageObject',
+          width: 60,
+          height: 60,
+          url: '/training-material/assets/images/GTN-60px.png',
+        },
+        ...A11Y_LD,
+      }
+      head.push(['script', { type: 'application/ld+json' }, JSON.stringify(ld)])
+    }
+    // JSON-LD Course for learning pathways
+    // (generate_learning_pathway_jsonld).
+    if (layout === 'learning-pathway') {
+      const mats = programMaterialsLd(fm.pathway)
+      const offer = {
+        '@type': 'Offer',
+        price: 0,
+        priceCurrency: 'EUR',
+        category: 'Free',
+        isAccessibleForFree: true,
+      }
+      const ld: Record<string, any> = {
+        '@context': 'https://schema.org',
+        '@type': 'Course',
+        url: canonical,
+        name: `Learning Pathway ${titleRaw}`,
+        keywords: Array.isArray(fm.tags) ? fm.tags.map(String) : [],
+        description: fm.description != null ? String(fm.description) : undefined,
+        about: mats.about,
+        audience: fm.audience != null ? String(fm.audience) : null,
+        teaches: mats.teaches,
+        availableLanguage: ['en'],
+        inLanguage: ['en'],
+        funder: mats.funder,
+        funding: mats.funding,
+        publisher: GTN_ORG_LD,
+        provider: GTN_ORG_LD,
+        syllabusSections: syllabusSectionsLd(fm.pathway),
+        isAccessibleForFree: true,
+        offers: [offer],
+        hasCourseInstance: [
+          {
+            '@type': 'CourseInstance',
+            courseMode: 'online',
+            offers: offer,
+            isAccessibleForFree: true,
+          },
+        ],
+      }
+      if (gd?.mod) ld.dateModified = gd.mod
+      if (gd?.pub) ld.datePublished = gd.pub
+      if (fm.cover) {
+        const c = String(fm.cover)
+        ld.image = [/^https?:\/\//.test(c) ? c : `${SITE}/${c.replace(/^\//, '')}`]
+      }
+      head.push(['script', { type: 'application/ld+json' }, JSON.stringify(ld)])
+    }
+    // JSON-LD person/org/grant for hall-of-fame pages (to_pfo_jsonld via
+    // contributor_index/contributor_card layouts). Person pages exist as
+    // VP pages; org/grant HoF pages are not generated by the VP scan
+    // (generate-data.ts emits persons only), so this branch currently
+    // fires for persons and is ready for org/grant pages if generated.
+    if (hofId && (page.startsWith('hall-of-fame/') || page === `hall-of-fame/${hofId}/index.html`)) {
+      head.push(['script', { type: 'application/ld+json' }, JSON.stringify(toPfoJsonLd(hofId))])
     }
     // oEmbed alternate for FAQ pages (base.html FAQ branch)
     if (layout === 'faq') {
