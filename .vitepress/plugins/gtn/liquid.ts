@@ -5,6 +5,40 @@ import { parse as parseYamlLoose, stringify as stringifyYaml } from 'yaml'
 import { BASE } from './types.ts'
 import type { Ctx } from './types.ts'
 
+/** Mirrors the link-bearing `site.*` settings in _config.yml. Without
+ *  these, `{{ site.github_repository }}/issues/new` resolved to
+ *  `/issues/new` (404, or `./.html` for a bare `({{ site.github_repository }})`)
+ *  and `mailto:{{ site.email }}` to an empty mailto. */
+const SITE_CONFIG: Record<string, any> = {
+  title: 'Galaxy Training!',
+  email: 'galaxytrainingnetwork@gmail.com',
+  description:
+    'A collection of tutorials generated and maintained by Galaxy Community Members across the world',
+  url: 'https://training.galaxyproject.org',
+  baseurl: BASE.replace(/\/$/, ''),
+  github_repository: 'https://github.com/galaxyproject/training-material',
+  github_repository_branch: 'main',
+  gitter_url: 'https://gitter.im/Galaxy-Training-Network/Lobby',
+  logo: 'assets/images/GTNLogo1000.png',
+  small_logo: 'assets/images/GTN-60px.png',
+  help_url: 'https://help.galaxyproject.org/',
+  slack: {
+    invite_link: 'http://gxy.io/gtn-slack',
+    general_channel: 'https://gtnsmrgsbord.slack.com/channels/general',
+    social_channel: 'https://gtnsmrgsbord.slack.com/channels/social',
+    single_cell_channel: 'https://gtnsmrgsbord.slack.com/archives/C06PBRR40D7',
+  },
+}
+
+export function siteLookup(path: string): any {
+  let v: any = SITE_CONFIG
+  for (const p of path.split('.')) {
+    if (v == null || typeof v !== 'object') return undefined
+    v = v[p]
+  }
+  return v
+}
+
 export function dedupeFrontmatter(code: string): string {
   const m = code.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?)/)
   if (!m) return code
@@ -85,6 +119,7 @@ export function evalExpr(expr: string, ctx: Ctx): any {
   if (/^\d+$/.test(expr)) return Number(expr)
   if (/^page\./.test(expr)) return ctx.fm[expr.slice(5)]
   if (/^include\./.test(expr)) return ctx.includeParams[expr.slice(8)]
+  if (/^site\./.test(expr)) return siteLookup(expr.slice(5))
   const dotM = expr.match(/^([A-Za-z_]\w*)((?:\.\w+)+)$/)
   if (dotM && ctx.vars[dotM[1]] !== undefined) {
     let v: any = ctx.vars[dotM[1]]
@@ -110,14 +145,12 @@ export function evalCond(cond: string, ctx: Ctx): boolean | null {
     expr = expr.trim()
     if (/^page\./.test(expr)) return ctx.fm[expr.slice(5)]
     if (/^include\./.test(expr)) return ctx.includeParams[expr.slice(8)]
-    if (/^site\./.test(expr)) {
-      const k = expr.slice(5)
-      if (k === 'baseurl') return BASE.replace(/\/$/, '')
-      if (k === 'url') return 'https://training.galaxyproject.org'
-      return undefined
-    }
+    if (/^site\./.test(expr)) return siteLookup(expr.slice(5))
     if (ctx.vars[expr] !== undefined) return ctx.vars[expr]
-    return undefined
+    // Dotted loop vars (material.hands_on, topic.tag_based, ...):
+    // resolve through evalExpr instead of treating them as unknown
+    // (which kept both if/else branches and emitted broken links).
+    return evalExpr(expr, ctx)
   }
   const parts = cond.split(/\s+(and|or)\s+/)
   if (parts.length > 2) return null // keep it simple; caller unwraps

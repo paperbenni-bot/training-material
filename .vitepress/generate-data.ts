@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import { execSync } from 'node:child_process'
 import { compile as sassCompile } from 'sass'
 import { stringify as stringifyYaml } from 'yaml'
-import { scanSite, parseFrontmatter } from './gtn-scan.ts'
+import { scanSite, parseFrontmatter, onlyTopics } from './gtn-scan.ts'
 import { expandLiquid } from './plugins/gtn/expand.ts'
 import {
   dedupeFrontmatter,
@@ -41,11 +41,76 @@ function generateContributorPages(root: string, data: ReturnType<typeof scanSite
     }
   } catch {}
 
+  // scanSite's byContributor excludes draft tutorials
+  // (fm draft: true), but Jekyll's author-page generator pushes
+  // every tutorial_hands_on page regardless of draft, and
+  // VitePress renders draft tutorial pages. Append any on-disk
+  // tutorial.md entries missing from byContributor (deduped by
+  // link) so hall-of-fame lists match the old site.
+  const extraByContributor = new Map<string, { title: string; link: string }[]>()
+  {
+    const knownLinks = new Map<string, Set<string>>()
+    for (const [cid, list] of Object.entries(data.byContributor || {})) {
+      knownLinks.set(cid, new Set(list.map((t: any) => t.link)))
+    }
+    const pushExtra = (rawId: string, entry: { title: string; link: string }) => {
+      const id = String(rawId || '').trim()
+      if (!id) return
+      const key =
+        id in data.contributors
+          ? id
+          : Object.keys(data.contributors).find((k) => k.toLowerCase() === id.toLowerCase())
+      if (!key) return
+      if (!knownLinks.has(key)) knownLinks.set(key, new Set())
+      if (knownLinks.get(key)!.has(entry.link)) return
+      knownLinks.get(key)!.add(entry.link)
+      const arr = extraByContributor.get(key) || []
+      arr.push(entry)
+      extraByContributor.set(key, arr)
+    }
+    try {
+      const onlyT = onlyTopics()
+      for (const topic of fs.readdirSync(path.join(root, 'topics')).sort()) {
+        // Subset builds: scanSite filters byContributor to the only
+        // topics; keep hall lists consistent (no links to excluded
+        // topics' pages, which are srcExcluded from subset dists).
+        if (onlyT && !onlyT.includes(topic)) continue
+        let slugs: string[] = []
+        try {
+          slugs = fs.readdirSync(path.join(root, 'topics', topic, 'tutorials'))
+        } catch {
+          continue
+        }
+        for (const slug of slugs.sort()) {
+          const rel = `topics/${topic}/tutorials/${slug}/tutorial.md`
+          let fm: Record<string, any>
+          try {
+            fm = parseFrontmatter(dedupeFrontmatter(fs.readFileSync(path.join(root, rel), 'utf8'))).fm
+          } catch {
+            continue
+          }
+          const raw: any[] =
+            (fm.contributors as any[]) || (fm.contributions?.authorship as any[]) || []
+          const entry = {
+            title: plainTitle(fm, slug),
+            link: `/training-material/topics/${topic}/tutorials/${slug}/tutorial.html`,
+          }
+          for (const x of raw) {
+            const cid = String(
+              typeof x === 'object' && x !== null ? (x as any).userid ?? (x as any).id ?? '' : x,
+            )
+            pushExtra(cid, entry)
+          }
+        }
+      }
+    } catch {}
+  }
+
   for (const id of Object.keys(data.contributors)) {
     const c = data.contributors[id]
     if (!c) continue
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) continue
-    const tuts = data.byContributor[id] || []
+    const tuts = [...(data.byContributor[id] || []), ...(extraByContributor.get(id) || [])]
     const avatar = c.avatarUrl.replace('?s=72', '?s=120')
     const links: string[] = []
     if (c.github) links.push(`- GitHub: [${esc(id)}](https://github.com/${id})`)

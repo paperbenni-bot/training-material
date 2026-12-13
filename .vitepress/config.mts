@@ -109,6 +109,21 @@ export default defineConfig({
   cleanUrls: false,
   ignoreDeadLinks: true,
   sitemap: { hostname: 'https://training.galaxyproject.org' },
+  // VitePress alpha's sitemap drops the base path from <loc> URLs;
+  // buildEnd runs right after sitemap generation — rewrite them here.
+  buildEnd(siteConfig: any) {
+    try {
+      const smPath = path.join(siteConfig.outDir, 'sitemap.xml')
+      if (fs.existsSync(smPath)) {
+        const sm = fs.readFileSync(smPath, 'utf8')
+        const fixed = sm.replace(
+          /<loc>https:\/\/training\.galaxyproject\.org\/(?!training-material\/)/g,
+          '<loc>https://training.galaxyproject.org/training-material/',
+        )
+        if (fixed !== sm) fs.writeFileSync(smPath, fixed)
+      }
+    } catch {}
+  },
   lastUpdated: false,
   // Directories that are not reader pages (templates, shared includes,
   // generated API docs, tooling sources).
@@ -135,6 +150,14 @@ export default defineConfig({
     // (draft-materials listing over a Jekyll-only site filter) remain
     // excluded — see modernization/RESULTS.md.
     'search2.html',
+    // robots.html is a Jekyll template with `permalink: robots.txt`;
+    // the copy plugin emits rendered robots.txt instead (see
+    // plugins/gtn/index.ts), so keep the raw template out of src.
+    'robots.html',
+    // videos/index.html is a Liquid listing rendered by the copy
+    // plugin (like videos/watch.html); keep VP from passing the raw
+    // template through as a page asset.
+    'videos/index.html',
     'utils/**',
     ...subsetExcludes,
   ],
@@ -246,7 +269,7 @@ export default defineConfig({
           'chat.html',
           'manifest.json',
           'favicon.ico',
-          'robots.html',
+          'videos/index.html',
           'search-tools.html',
         ],
         {

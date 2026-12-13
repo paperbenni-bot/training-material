@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { execSync, spawn } from 'node:child_process'
 import type { Plugin } from 'vite'
-import { scanSite, parseFrontmatter, parseYamlTolerant, colourTagHex } from '../../gtn-scan.ts'
+import { scanSite, parseFrontmatter, parseYamlTolerant, colourTagHex, onlyTopics } from '../../gtn-scan.ts'
 import { dedupeFrontmatter } from './liquid.ts'
 import { expandLiquid } from './expand.ts'
 import { fenceMask, KNOWN_TAGS } from './sanitize.ts'
@@ -169,7 +169,7 @@ const ASSET_DEST_RE = /\.(ga|json|zip|gz|bib|tsv|csv|pdf|ipynb|Rmd)(?:[?#].*)?$/
  *  3. Raw-HTML href/src="/..." lost the /training-material base in
  *     expandLiquid's strip (VP only re-bases markdown links, not raw
  *     HTML) — restore it; deck anchors get target="_blank". */
-function fixProseLinks(text: string): string {
+function fixProseLinks(text: string, pageDir = '', absRefs?: Set<string>): string {
   const lines = text.split('\n')
   const mask = fenceMask(lines)
   // Reference-link definitions (`[ref]: /dest`): expandLiquid's strip
@@ -213,6 +213,21 @@ function fixProseLinks(text: string): string {
             ? ` title="${String(titleRaw).replace(/^["']|["']$/g, '').replace(/"/g, '&quot;')}"`
             : ''
           return `<a href="${href}"${title}${isDeck ? ' target="_blank"' : ''}>${linkText}</a>`
+        },
+      )
+      // Relative asset dests (./workflows/x.ga, homework/y.ipynb):
+      // VitePress would rewrite them to .html; resolve to absolute
+      // /training-material/ URLs as download anchors instead.
+      l = l.replace(
+        /(?<!!)\[([^\]]+)\]\(\s*((?:\.\.\/|\.\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:ga|ipynb|Rmd|bib|json|tsv|csv|pdf|zip|gz))([?#][^)\s]*)?\s*((?:"[^"]*"|'[^']*')?)\s*\)/g,
+        (m, label, dest, suffix, titleRaw) => {
+          const joined = path.posix.normalize(path.posix.join(pageDir || '.', dest))
+          if (joined.startsWith('../') || joined === '..') return m
+          absRefs?.add(joined)
+          const title = titleRaw
+            ? ` title="${String(titleRaw).replace(/^["']|["']$/g, '').replace(/"/g, '&quot;')}"`
+            : ''
+          return `<a href="/training-material/${joined}${suffix || ''}"${title} download>${label}</a>`
         },
       )
       l = l.replace(/(\b(?:href|src)=")\/(?!\/|training-material\/)/g, '$1/training-material/')
@@ -477,7 +492,11 @@ export function gtnMdPlugin(root: string) {
 
       // Missing-asset tolerance (sparse checkouts) is dev/subset-only:
       // production builds let Vite fail on unresolved imports instead.
-      let text = fixProseLinks(expandLiquid(workBody, ctx, data, root, 0, plugin.absRefs))
+      let text = fixProseLinks(
+        expandLiquid(workBody, ctx, data, root, 0, plugin.absRefs),
+        path.posix.dirname(relSlash),
+        plugin.absRefs,
+      )
       if (!isProd) text = fixMissingAssets(text, path.dirname(id), root)
 
       // Rename layout -> gtn_layout (VitePress reserves `layout: home|doc|page`).
@@ -671,8 +690,35 @@ export function gtnMdPlugin(root: string) {
         }
         return acc
       }
+      // Subset builds (GTN_ONLY_TOPIC) exclude other topics' pages via
+      // srcExclude, but this walk ignores that and emitted orphan decks
+      // for every topic on disk (their slides-plain pages were excluded,
+      // so deck footnote links 404'd in the subset dist). Filter here.
+      const onlyDeckTopics = onlyTopics()
+      // Referenced decks from excluded topics (prerequisite slides
+      // linked from included tutorials) are in absRefs: still
+      // render those, else the copy plugin would emit the raw
+      // authored slides.html (frontmatter/Liquid) verbatim.
+      // absRefs captures are messy (extensionless deck links,
+      // trailing punctuation), so normalize before matching.
+      const normRefSet = new Set(
+        [...plugin.absRefs].map((s) =>
+          s
+            .split(/[?#]/)[0]
+            .replace(/^\.?\//, '')
+            .replace(/^training-material\//, '')
+            .replace(/[.,;:]+$/, ''),
+        ),
+      )
       for (const file of walkSlides(path.join(root, 'topics'))) {
         const relSlash = path.relative(root, file).split(path.sep).join('/')
+        if (
+          onlyDeckTopics &&
+          !onlyDeckTopics.includes(relSlash.split('/')[1]) &&
+          !normRefSet.has(relSlash) &&
+          !normRefSet.has(relSlash.replace(/\.html$/, ''))
+        )
+          continue
         const html = renderDeckForFile(root, plugin, relSlash)
         if (html) this.emitFile({ type: 'asset', fileName: relSlash, source: html })
       }
@@ -1345,6 +1391,72 @@ function mdToRmd(md: string, opts: NbOpts): string {
   ].join('\n')
 }
 
+/** Minimal deterministic ZIP writer (STORE, no compression, no
+ *  external deps) for RO-Crate emission. DOS timestamps fixed at
+ *  2024-01-01 so output is byte-stable for unchanged inputs. */
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[n] = c >>> 0
+  }
+  return table
+})()
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff
+  for (let i = 0; i < buf.length; i++) crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8)
+  return (crc ^ 0xffffffff) >>> 0
+}
+function zipStore(files: { name: string; data: Buffer }[]): Buffer {
+  const chunks: Buffer[] = []
+  const central: Buffer[] = []
+  let offset = 0
+  // 2024-01-01 00:00:00 DOS date/time: ((2024-1980)<<9)|(1<<5)|1, time 0
+  const dosDate = ((2024 - 1980) << 9) | (1 << 5) | 1
+  const dosTime = 0
+  for (const f of files) {
+    const nameBuf = Buffer.from(f.name, 'utf8')
+    const crc = crc32(f.data)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4) // version needed
+    local.writeUInt16LE(0x800, 6) // UTF-8 filename flag
+    local.writeUInt16LE(0, 8) // STORE
+    local.writeUInt16LE(dosTime, 10)
+    local.writeUInt16LE(dosDate, 12)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(f.data.length, 18)
+    local.writeUInt32LE(f.data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    local.writeUInt16LE(0, 28)
+    chunks.push(local, nameBuf, f.data)
+    const cen = Buffer.alloc(46)
+    cen.writeUInt32LE(0x02014b50, 0)
+    cen.writeUInt16LE(20, 4)
+    cen.writeUInt16LE(20, 6)
+    cen.writeUInt16LE(0x800, 8)
+    cen.writeUInt16LE(0, 10)
+    cen.writeUInt16LE(dosTime, 12)
+    cen.writeUInt16LE(dosDate, 14)
+    cen.writeUInt32LE(crc, 16)
+    cen.writeUInt32LE(f.data.length, 20)
+    cen.writeUInt32LE(f.data.length, 24)
+    cen.writeUInt16LE(nameBuf.length, 28)
+    cen.writeUInt32LE(offset, 42)
+    central.push(cen, nameBuf)
+    offset += 30 + nameBuf.length + f.data.length
+  }
+  const centralBuf = Buffer.concat(central)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(files.length, 8)
+  end.writeUInt16LE(files.length, 10)
+  end.writeUInt32LE(centralBuf.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...chunks, centralBuf, end])
+}
+
 export function copyAbsoluteAssetsPlugin(
   root: string,
   absRefs: Set<string>,
@@ -1390,8 +1502,107 @@ export function copyAbsoluteAssetsPlugin(
         // source copy would otherwise overwrite the rendered output
         // for exactly those decks that prose links reference.
         if (Object.prototype.hasOwnProperty.call(bundle, clean)) return
+        // Deck sources are Jekyll templates rendered by gtnMdPlugin;
+        // never copy one verbatim (raw frontmatter/Liquid deck in
+        // dist). If gtnMdPlugin did not render it (excluded topic in
+        // a subset build), leave it absent rather than wrong.
+        if (/^topics\/.*\/slides(_[A-Z]+)*\.html$/.test(clean)) return
         if (/\.css$/i.test(clean)) deferredCss.set(clean, src)
         else this.emitFile({ type: 'asset', fileName, source: fs.readFileSync(src) })
+      }
+      // Video library data for videos/index.html (mirrors the
+      // watch.html construction below + get_videos_for_videos_page):
+      // per topic, automated_videos (video:true slides decks) and
+      // manual_videos (latest recording + latest slides recording).
+      // Includes draft tutorials (list_all_materials), respecting
+      // subset topic filters.
+      const buildVideoLibraryData = (vdata: any): Record<string, any> => {
+        const libraryData: Record<string, any> = {}
+        const idList = (v: any): string[] =>
+          (Array.isArray(v) ? v : [])
+            .map((x: any) => String(typeof x === 'object' && x !== null ? x?.userid ?? x?.id ?? '' : x))
+            .filter(Boolean)
+        const readPageFm = (rel: string): Record<string, any> => {
+          try {
+            return parseFrontmatter(dedupeFrontmatter(fs.readFileSync(path.join(root, rel), 'utf8'))).fm
+          } catch {
+            return {}
+          }
+        }
+        const titleOf = (f: any): string =>
+          f?.title ? String(f.title).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : ''
+        const latest = (arr: any[]) =>
+          [...arr].sort((a, b) => String(a?.date || '').localeCompare(String(b?.date || ''))).at(-1)
+        const addMaterial = (topic: string, slug: string, liteTitle: string) => {
+          const tutFm = readPageFm(`topics/${topic}/tutorials/${slug}/tutorial.md`)
+          const sliFm = readPageFm(`topics/${topic}/tutorials/${slug}/slides.html`)
+          const isVideo = sliFm.video === true || sliFm.video === 'true'
+          const recs = Array.isArray(tutFm.recordings) ? tutFm.recordings : []
+          const srecs = [
+            ...(Array.isArray(tutFm.slide_recordings) ? tutFm.slide_recordings : []),
+            ...(Array.isArray(sliFm.slide_recordings) ? sliFm.slide_recordings : []),
+            ...(Array.isArray(sliFm.recordings) ? sliFm.recordings : []),
+          ]
+          if (!isVideo && !recs.length && !srecs.length) return
+          const entry = (libraryData[topic] ??= {
+            topic_id: topic,
+            topic_name: vdata.topics?.[topic]?.title || topic,
+            automated_videos: [] as any[],
+            manual_videos: [] as any[],
+          })
+          if (isVideo) {
+            const vid = `${topic}/tutorials/${slug}/slides`
+            entry.automated_videos.push({
+              title: titleOf(sliFm) || titleOf(tutFm) || liteTitle,
+              vid,
+              type: 'internal',
+              speakers: ['awspolly'],
+              captioners: idList(sliFm.contributions?.authorship || tutFm.contributions?.authorship || tutFm.contributors),
+              cover: `https://training.galaxyproject.org/videos/topics/${vid}.mp4.png`,
+            })
+          }
+          const pushManual = (arr: any[]) => {
+            if (!arr.length) return
+            const rec = latest(arr)
+            if (!rec?.youtube_id) return
+            entry.manual_videos.push({
+              title: titleOf(sliFm) || titleOf(tutFm) || liteTitle,
+              vid: String(rec.youtube_id),
+              type: 'youtube',
+              speakers: idList(rec.speakers),
+              captioners: idList(rec.captioners),
+              cover: `https://img.youtube.com/vi/${rec.youtube_id}/sddefault.jpg`,
+            })
+          }
+          pushManual(srecs)
+          pushManual(recs)
+        }
+        for (const [topic, lites] of Object.entries<any>(vdata.tutorialsByTopic || {})) {
+          for (const lite of lites || []) addMaterial(topic, lite.slug, lite.title)
+        }
+        const onlyV = onlyTopics()
+        let topicDirs: string[] = []
+        try {
+          topicDirs = fs.readdirSync(path.join(root, 'topics'))
+        } catch {}
+        for (const topic of topicDirs.sort()) {
+          if (onlyV && !onlyV.includes(topic)) continue
+          const known = new Set(((vdata.tutorialsByTopic || {})[topic] || []).map((x: any) => x.slug))
+          let slugs: string[] = []
+          try {
+            slugs = fs.readdirSync(path.join(root, 'topics', topic, 'tutorials'))
+          } catch {
+            continue
+          }
+          for (const slug of slugs.sort()) {
+            if (!known.has(slug)) addMaterial(topic, slug, slug)
+          }
+        }
+        for (const k of Object.keys(libraryData)) {
+          if (!libraryData[k].automated_videos.length) delete libraryData[k].automated_videos
+          if (!libraryData[k].manual_videos.length) delete libraryData[k].manual_videos
+        }
+        return libraryData
       }
       // Production full builds must fail loudly on missing referenced
       // assets (sparse trees are a dev/subset workflow). Subset builds
@@ -1439,6 +1650,11 @@ export function copyAbsoluteAssetsPlugin(
                     const srecs = [
                       ...(Array.isArray(tutFm.slide_recordings) ? tutFm.slide_recordings : []),
                       ...(Array.isArray(sliFm.slide_recordings) ? sliFm.slide_recordings : []),
+                      // Slides decks carry their recordings under
+                      // fm.recordings (e.g. atac-seq slides.html);
+                      // recordingsPageHtml treats those as slides
+                      // recordings too.
+                      ...(Array.isArray(sliFm.recordings) ? sliFm.recordings : []),
                     ]
                     if (!isVideo && !recs.length && !srecs.length) continue
                     const entry = (libraryData[topic] ??= {
@@ -1481,6 +1697,78 @@ export function copyAbsoluteAssetsPlugin(
                     pushManual(recs)
                   }
                 }
+                // Draft tutorials (absent from tutorialsByTopic) are
+                // included by Ruby's get_videos_for_videos_page
+                // (list_all_materials): add their automated/manual
+                // videos too, respecting subset topic filters.
+                {
+                  const onlyW = onlyTopics()
+                  let topicDirs: string[] = []
+                  try {
+                    topicDirs = fs.readdirSync(path.join(root, 'topics'))
+                  } catch {}
+                  for (const topic of topicDirs.sort()) {
+                    if (onlyW && !onlyW.includes(topic)) continue
+                    const known = new Set(
+                      ((vdata.tutorialsByTopic || {})[topic] || []).map((x: any) => x.slug),
+                    )
+                    let slugs: string[] = []
+                    try {
+                      slugs = fs.readdirSync(path.join(root, 'topics', topic, 'tutorials'))
+                    } catch {
+                      continue
+                    }
+                    for (const slug of slugs.sort()) {
+                      if (known.has(slug)) continue
+                      const tutFm = readPageFm(`topics/${topic}/tutorials/${slug}/tutorial.md`)
+                      const sliFm = readPageFm(`topics/${topic}/tutorials/${slug}/slides.html`)
+                      const isVideo = sliFm.video === true || sliFm.video === 'true'
+                      const recs = Array.isArray(tutFm.recordings) ? tutFm.recordings : []
+                      const srecs = [
+                        ...(Array.isArray(tutFm.slide_recordings) ? tutFm.slide_recordings : []),
+                        ...(Array.isArray(sliFm.slide_recordings) ? sliFm.slide_recordings : []),
+                        ...(Array.isArray(sliFm.recordings) ? sliFm.recordings : []),
+                      ]
+                      if (!isVideo && !recs.length && !srecs.length) continue
+                      const entry = (libraryData[topic] ??= {
+                        topic_id: topic,
+                        topic_name: vdata.topics?.[topic]?.title || topic,
+                        automated_videos: [] as any[],
+                        manual_videos: [] as any[],
+                      })
+                      if (isVideo) {
+                        const vid = `${topic}/tutorials/${slug}/slides`
+                        entry.automated_videos.push({
+                          title: titleOf(sliFm) || String(tutFm.title || slug),
+                          vid,
+                          type: 'internal',
+                          speakers: ['awspolly'],
+                          captioners: idList(
+                            sliFm.contributions?.authorship || tutFm.contributions?.authorship || tutFm.contributors,
+                          ),
+                          cover: `https://training.galaxyproject.org/videos/topics/${vid}.mp4.png`,
+                        })
+                      }
+                      const pushManualD = (arr: any[]) => {
+                        if (!arr.length) return
+                        const rec = [...arr]
+                          .sort((a, b) => String(a?.date || '').localeCompare(String(b?.date || '')))
+                          .at(-1)
+                        if (!rec?.youtube_id) return
+                        entry.manual_videos.push({
+                          title: titleOf(sliFm) || titleOf(tutFm) || slug,
+                          vid: String(rec.youtube_id),
+                          type: 'youtube',
+                          speakers: idList(rec.speakers),
+                          captioners: idList(rec.captioners),
+                          cover: `https://img.youtube.com/vi/${rec.youtube_id}/sddefault.jpg`,
+                        })
+                      }
+                      pushManualD(srecs)
+                      pushManualD(recs)
+                    }
+                  }
+                }
                 for (const k of Object.keys(libraryData)) {
                   if (!libraryData[k].automated_videos.length) delete libraryData[k].automated_videos
                   if (!libraryData[k].manual_videos.length) delete libraryData[k].manual_videos
@@ -1498,6 +1786,77 @@ export function copyAbsoluteAssetsPlugin(
                   )
                   .replace(/\{%-?\s*link\s+videos\/index\.md\s*-?%\}/g, '/training-material/videos/index.html')
                   .replace(/\{\{\s*site\.baseurl\s*\}\}/g, '/training-material')
+                this.emitFile({ type: 'asset', fileName: clean, source: html })
+              }
+            } else if (clean === 'videos/index.html') {
+              // Video library listing (linked from watch.html): the
+              // authored page is a Liquid loop over
+              // get_videos_for_videos_page. Render it from the same
+              // library data instead of copying the raw template.
+              if (!Object.prototype.hasOwnProperty.call(bundle, clean)) {
+                const vdata: any = scanSite(root)
+                const lib = buildVideoLibraryData(vdata)
+                const badgeHtml = (idRaw: string): string => {
+                  const id = String(idRaw)
+                  const person = (vdata.contributors || {})[id]
+                  const name = xmlEsc(String(person?.shortName || person?.name || id))
+                  let avatar = `https://avatars.githubusercontent.com/${id}?s=36`
+                  if (person?.avatarUrl) {
+                    const a = String(person.avatarUrl)
+                    avatar = /^https?:\/\//.test(a)
+                      ? a.replace(/\?s=72$/, '?s=36')
+                      : '/training-material/' + a.replace(/^\//, '')
+                  }
+                  return `<a href="/training-material/hall-of-fame/${xmlEsc(id)}/" class="contributor-badge-inline contributor-${xmlEsc(id)}"><img src="${xmlEsc(avatar)}" alt="${name} avatar" width="36" class="avatar" /> ${name}</a>`
+                }
+                const itemHtml = (video: any, kind: 'automated' | 'manual'): string => {
+                  const href =
+                    kind === 'automated'
+                      ? `/training-material/videos/watch.html?v=${xmlEsc(String(video.vid))}&amp;utm_source=videos_page&amp;utm_medium=automated_video&amp;utm_campaign=`
+                      : `/training-material/videos/watch.html?v=${xmlEsc(String(video.vid))}&amp;utm_source=videos_page&amp;utm_medium=manual_video&amp;utm_campaign=&amp;player=youtube`
+                  const people = (kind === 'automated' ? video.captioners : video.speakers) || []
+                  const badges = people.map(badgeHtml).join(' ')
+                  const cover = `<div class="cover"><img src="${xmlEsc(String(video.cover || ''))}" width="200px" alt="cover"/></div>`
+                  const detail = `<div><div class="title">${xmlEsc(String(video.title || ''))}</div><div class="description">${badges}</div></div>`
+                  return kind === 'automated'
+                    ? `<div class="pl-item"><a href="${href}">${cover}${detail}</a></div>`
+                    : `<div class="pl-item"><a href="${href}">${cover}</a>${detail}</div>`
+                }
+                const sections = Object.keys(lib)
+                  .sort()
+                  .map((k) => {
+                    const t = lib[k]
+                    let s = `<h2 id="${xmlEsc(String(t.topic_id))}">${xmlEsc(String(t.topic_name))}</h2>\n`
+                    if (t.automated_videos?.length)
+                      s += `<h3>Automated Videos from Slides</h3>\n<div class="playlist">\n${t.automated_videos.map((v: any) => itemHtml(v, 'automated')).join('\n')}\n</div>\n`
+                    if (t.manual_videos?.length)
+                      s += `<h3>Human Recordings</h3>\n<div class="playlist">\n${t.manual_videos.map((v: any) => itemHtml(v, 'manual')).join('\n')}\n</div>\n`
+                    return s
+                  })
+                  .join('\n')
+                const intro = parseFrontmatter(fs.readFileSync(src, 'utf8')).body
+                  .split(/\{%-?\s*assign\s+vids\b/)[0]
+                  .trim()
+                const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GTN Video Library</title>
+<style>
+body{font-family:sans-serif;margin:2rem auto;max-width:1100px;padding:0 1rem}
+.playlist{display:flex;flex-wrap:wrap;gap:1rem}
+.pl-item{width:220px}
+.pl-item img{max-width:100%}
+.contributor-badge-inline img{width:36px;height:36px;border-radius:50%;vertical-align:middle}
+</style>
+</head>
+<body>
+<h1>GTN Video Library</h1>
+${intro}
+${sections}
+</body>
+</html>
+`
                 this.emitFile({ type: 'asset', fileName: clean, source: html })
               }
             } else {
@@ -1616,12 +1975,62 @@ ${items}
             })
           }
         }
+        // Draft tutorials are absent from tutorialsByTopic but Ruby's
+        // list_videos (process_pages) includes their video:true slides
+        // (verified on the old site's videos.json). Walk slides.html
+        // files not covered above, respecting subset topic filters.
+        {
+          const onlyV = onlyTopics()
+          let topicDirs: string[] = []
+          try {
+            topicDirs = fs.readdirSync(path.join(root, 'topics'))
+          } catch {}
+          for (const topic of topicDirs.sort()) {
+            if (onlyV && !onlyV.includes(topic)) continue
+            let slugs: string[] = []
+            try {
+              slugs = fs.readdirSync(path.join(root, 'topics', topic, 'tutorials'))
+            } catch {
+              continue
+            }
+            for (const slug of slugs.sort()) {
+              const id = `${topic}/tutorials/${slug}/slides`
+              if (seenV.has(id)) continue
+              let sfm: Record<string, any> = {}
+              try {
+                sfm = parseFrontmatter(
+                  dedupeFrontmatter(
+                    fs.readFileSync(path.join(root, 'topics', topic, 'tutorials', slug, 'slides.html'), 'utf8'),
+                  ),
+                ).fm
+              } catch {
+                continue
+              }
+              if (!(sfm.video === true || sfm.video === 'true')) continue
+              seenV.add(id)
+              const stitle = sfm.title
+                ? String(sfm.title).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+                : ''
+              videos.push({ id, topic: vdata.topics?.[topic]?.title || topic, title: stitle || slug })
+            }
+          }
+        }
         this.emitFile({
           type: 'asset',
           fileName: 'api/videos.json',
           source: JSON.stringify(videos, null, 2) + '\n',
         })
       } catch {}
+      // robots.txt: authored robots.html is a Jekyll template
+      // (permalink: robots.txt + a Liquid fork conditional), so
+      // copying it verbatim served raw frontmatter/Liquid at
+      // /robots.html and no /robots.txt at all. Emit the rendered
+      // galaxyproject branch (config gtn_fork == 'galaxyproject').
+      this.emitFile({
+        type: 'asset',
+        fileName: 'robots.txt',
+        source: 'User-agent: *\nAllow: /\n\nDisallow: /archive/\nDisallow: /api/\n',
+      })
       // Legacy search page URL → VitePress search launcher page.
       this.emitFile({
         type: 'asset',
@@ -1633,6 +2042,29 @@ ${items}
           '<p>Search moved to <a href="/training-material/search.html">the search page</a>.</p>' +
           '</body></html>',
       })
+      // Old Jekyll news permalinks (/news/Y/M/D/<slug>.html) referenced
+      // from prose across the site -> redirect to the VP post URLs.
+      if (opts.news?.length) {
+        for (const n of opts.news as any[]) {
+          const m = String(n.url || '').match(
+            /^\/news\/_posts\/(\d{4})-(\d{2})-(\d{2})-(.+)\.html$/,
+          )
+          if (!m) continue
+          const target = `news/${m[1]}/${m[2]}/${m[3]}/${m[4]}.html`
+          if (Object.prototype.hasOwnProperty.call(bundle, target)) continue
+          const dest = `https://training.galaxyproject.org/training-material${n.url}`
+          this.emitFile({
+            type: 'asset',
+            fileName: target,
+            source:
+              '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+              `<meta http-equiv="refresh" content="0; url=${dest}">` +
+              '<title>News — Galaxy Training</title></head><body>' +
+              `<p>Moved to <a href="${dest}">the news post</a>.</p>` +
+              '</body></html>',
+          })
+        }
+      }
 
       // ---- Jekyll-generated feeds/pages (bundle emission) ----
       // Mirrors, by URL:
@@ -1670,6 +2102,16 @@ ${items}
         const esc = xmlEsc
         const stripTags = (s: any) =>
           String(s ?? '')
+            // Titles sourced from .ga/fm data may carry HTML entities
+            // (e.g. workflow name "CUT&amp;RUN"); Jekyll emitted them
+            // unescaped so browsers rendered "&". Decode before the
+            // esc() call sites re-escape, else we double-escape to
+            // "&amp;amp;" (literal "&amp;" in page/feed titles).
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;|&apos;/g, "'")
+            .replace(/&amp;/g, '&')
             .replace(/<[^>]*>/g, ' ')
             .replace(/\s+/g, ' ')
             .trim()
@@ -2149,6 +2591,49 @@ ${extraScripts}</body>
             return ''
           }
         })()
+        // Tutorials present on disk but absent from
+        // data.tutorialsByTopic (scanSite excludes fm draft: true).
+        // Jekyll's recordings/workflow generators and the feed
+        // workflow bucket (Dir.glob topics/**/*.ga) include drafts;
+        // its tutorial/slides/recordings feed buckets do not.
+        const draftLitesFor = (topic: string): any[] => {
+          const base = (data.tutorialsByTopic || {})[topic] || []
+          const seen = new Set(base.map((t: any) => t.slug))
+          const out: any[] = []
+          let slugs: string[] = []
+          try {
+            slugs = fs.readdirSync(path.join(root, 'topics', topic, 'tutorials'))
+          } catch {
+            return out
+          }
+          for (const slug of slugs.sort()) {
+            if (seen.has(slug)) continue
+            const dirRel = `topics/${topic}/tutorials/${slug}`
+            if (!fs.existsSync(path.join(root, dirRel, 'tutorial.md'))) continue
+            const tutFm = readFm(`${dirRel}/tutorial.md`).fm
+            let workflows: string[] = []
+            try {
+              workflows = fs
+                .readdirSync(path.join(root, dirRel, 'workflows'))
+                .filter((f) => f.endsWith('.ga'))
+                .sort()
+            } catch {}
+            out.push({
+              slug,
+              topic,
+              title: String(tutFm.title || slug),
+              handsOn: true,
+              slides: fs.existsSync(path.join(root, dirRel, 'slides.html')),
+              workflows,
+              link: `/topics/${topic}/tutorials/${slug}/tutorial.html`,
+            })
+          }
+          return out
+        }
+        const allLitesFor = (topic: string): any[] => [
+          ...((data.tutorialsByTopic || {})[topic] || []),
+          ...draftLitesFor(topic),
+        ]
         // ---- per-topic Atom feeds ----
         for (const topic of Object.keys(data.topics || {}).sort()) {
           // Synthetic tag topics (by_tag_*) have no feeds/pages in the
@@ -2159,6 +2644,40 @@ ${extraScripts}</body>
           const pushItem = (it: any) => {
             if (!it.date || it.date > todayStr) return
             items.push(it)
+          }
+          // scanSite's tutorialsByTopic excludes draft tutorials
+          // (fm draft: true), but VitePress still renders their pages
+          // and the Jekyll recordings/workflow generators (which
+          // iterate list_all_materials without a draft rejection)
+          // emitted recordings pages, workflow list+detail pages,
+          // TRS endpoints and feed workflow entries for them.
+          // Discover those on-disk tutorials here so this generator
+          // covers the same set. Defined in the first topic iteration
+          // scope but assigned per-topic via draftLitesFor below.
+          const pushWorkflowFeedItems = (lite: any) => {
+            const dirRel2 = `topics/${topic}/tutorials/${lite.slug}`
+            for (const wfName of lite.workflows || []) {
+              const rel = `${dirRel2}/workflows/${wfName}`
+              const info = wfInfo(rel)
+              if (!info) continue
+              const auth: string[] = []
+              for (const c of arrOf(info.wf.creator)) {
+                const orcid = String(c?.identifier || '').replace(/^https:\/\/orcid\.org\//, '')
+                auth.push((orcid && byOrcid.get(orcid)) || String(c?.name || ''))
+              }
+              const authClean = auth.filter(Boolean)
+              pushItem({
+                date: pubOf(rel),
+                group: 'workflows',
+                title: stripTags(info.wf.name || info.base),
+                url: '/' + rel.replace(/\.ga$/, '.html'),
+                summary: info.wf.annotation ? stripTags(info.wf.annotation) : '',
+                tags: ['workflows', topic, ...strList(info.wf.tags)],
+                authors: authClean,
+                nonAuthors: [],
+                cats: authClean.map((a) => `contributions:authorship:${a}`),
+              })
+            }
           }
           for (const lite of (data.tutorialsByTopic || {})[topic] || []) {
             const dirRel = `topics/${topic}/tutorials/${lite.slug}`
@@ -2198,14 +2717,21 @@ ${extraScripts}</body>
               const m = d.match(/^(\d{4})-(\d{2})-(\d{2})/)
               return m ? `${Number(m[3])}-${MONTHS_LONG[Number(m[2]) - 1].toLowerCase()}-${m[1]}` : ''
             }
-            const pushRec = (rec: any, fmTitle: any) => {
+            const pushRec = (rec: any, fmTitle: any, kind: 'tutorial' | 'slides') => {
               const d = toYmd(rec?.date)
               const auth = [...idsOf(rec?.speakers), ...idsOf(rec?.captions)]
+              // Anchor must match recordingsPageHtml below: slides
+              // recordings default to type Lecture ->
+              // #lecture-recording-<date>, not #tutorial-recording-.
+              // (The Ruby feed bucket always used tutorial-recording;
+              // that anchor only resolved when a tutorial recording
+              // shared the date.)
+              const rtype = String(rec?.type || (kind === 'slides' ? 'Lecture' : 'Tutorial'))
               pushItem({
                 date: d,
                 group: 'recordings',
                 title: `Recording of ${stripTags(fmTitle || lite.title || lite.slug)}`,
-                url: `/${dirRel}/recordings/#tutorial-recording-${recAnchor(d)}`,
+                url: `/${dirRel}/recordings/#${rtype.toLowerCase()}-recording-${slugify(fmtLong(d))}`,
                 summary: `A ${rec?.length ?? ''} long recording is now available.`,
                 tags: [topic, ...matTags],
                 authors: auth,
@@ -2213,31 +2739,10 @@ ${extraScripts}</body>
                 cats: auth.map((a) => `contributions:authorship:${a}`),
               })
             }
-            for (const rec of arrOf(tut?.fm?.recordings)) pushRec(rec, mainFm.title)
-            for (const rec of arrOf(sli?.fm?.recordings)) pushRec(rec, sli?.fm?.title)
-            for (const rec of arrOf(tut?.fm?.slide_recordings)) pushRec(rec, mainFm.title)
-            for (const wfName of lite.workflows || []) {
-              const rel = `${dirRel}/workflows/${wfName}`
-              const info = wfInfo(rel)
-              if (!info) continue
-              const auth: string[] = []
-              for (const c of arrOf(info.wf.creator)) {
-                const orcid = String(c?.identifier || '').replace(/^https:\/\/orcid\.org\//, '')
-                auth.push((orcid && byOrcid.get(orcid)) || String(c?.name || ''))
-              }
-              const authClean = auth.filter(Boolean)
-              pushItem({
-                date: pubOf(rel),
-                group: 'workflows',
-                title: String(info.wf.name || info.base),
-                url: '/' + rel.replace(/\.ga$/, '.html'),
-                summary: info.wf.annotation ? stripTags(info.wf.annotation) : '',
-                tags: ['workflows', topic, ...strList(info.wf.tags)],
-                authors: authClean,
-                nonAuthors: [],
-                cats: authClean.map((a) => `contributions:authorship:${a}`),
-              })
-            }
+            for (const rec of arrOf(tut?.fm?.recordings)) pushRec(rec, mainFm.title, 'tutorial')
+            for (const rec of arrOf(sli?.fm?.recordings)) pushRec(rec, sli?.fm?.title, 'slides')
+            for (const rec of arrOf(tut?.fm?.slide_recordings)) pushRec(rec, mainFm.title, 'slides')
+            pushWorkflowFeedItems(lite)
             // translations (tutorial_XX.md / slides_XX.html lesson variants)
             try {
               for (const f of fs.readdirSync(path.join(root, dirRel))) {
@@ -2262,6 +2767,11 @@ ${extraScripts}</body>
               }
             } catch {}
           }
+          // Feed workflow entries come from Dir.glob('topics/**/*.ga')
+          // in Ruby (no draft rejection): include draft tutorials'
+          // workflows here, but not their tutorial/slides/recording
+          // entries above (those buckets reject drafts).
+          for (const lite of draftLitesFor(topic)) pushWorkflowFeedItems(lite)
           for (const ev of data.eventsAll || []) {
             if (!(ev.tags || []).includes(topic)) continue
             const rel = String(ev.url || '').replace(/^\//, '').replace(/\.html$/, '.md')
@@ -2314,18 +2824,18 @@ ${extraScripts}</body>
                   pushFaq(`topics/${topic}/tutorials/${lite.slug}/faqs/${f}`)
             } catch {}
           }
-          // news posts tagged with this topic (Jekyll permalink URLs)
+          // news posts tagged with this topic. Use the scan's url
+          // (the actual VitePress page path, /news/_posts/<date>-<slug>.html
+          // — same URL the main feed.xml and news index link to). The
+          // fabricated Jekyll permalink (/news/Y/M/D/<slug>.html)
+          // 404s on the VitePress site.
           for (const n of data.newsAll || []) {
             if (!(n.tags || []).includes(topic)) continue
-            const slug = String(n.url || '')
-              .replace(/^.*\/_posts\/\d{4}-\d{2}-\d{2}-/, '')
-              .replace(/\.html$/, '')
-            const dstr = String(n.date || '')
             pushItem({
               date: toYmd(n.date),
               group: 'news',
               title: stripTags(n.title),
-              url: `/news/${dstr.slice(0, 4)}/${dstr.slice(5, 7)}/${dstr.slice(8, 10)}/${slug}.html`,
+              url: String(n.url || ''),
               summary: n.excerpt || '',
               tags: ['news', ...strList(n.tags)],
               authors: arrOf(n.authors).map(String),
@@ -2495,7 +3005,7 @@ ${items.map(widgetEntry).join('\n')}
             )
           const license = wf.license ? String(wf.license) : ''
           const body = `<section>
-<hgroup><h1 data-toc-skip>${esc(info.title)}</h1><p>${esc(wfid)}/${esc(wfname)}</p></hgroup>
+<hgroup><h1 data-toc-skip>${esc(stripTags(info.title))}</h1><p>${esc(wfid)}/${esc(wfname)}</p></hgroup>
 ${wf.annotation ? `<p>${esc(String(wf.annotation))}</p>` : ''}
 <div class="row">
 <div class="col-md-3 meta">
@@ -2534,7 +3044,7 @@ ${servers.map((s: any) => `<li class="dropdown-item"><a href="${esc(s.url)}/work
 <li class="dropdown-item hide-when-galaxy-proxy-active"><a href="https://my.galaxy.training/?path=/workflows/trs_import%3Frun_form=true%26trs_url=${encodeURIComponent(trs)}">Import to another server (≥23.0+ only!)</a></li>
 </ul>
 </span>
-<a class="btn btn-primary" href="${esc(siteUrl)}/${esc(rel)}"><i class="fas fa-download" aria-hidden="true"></i><span class="visually-hidden">galaxy-download</span> Download</a>
+<a class="btn btn-primary" href="/training-material/${esc(rel)}"><i class="fas fa-download" aria-hidden="true"></i><span class="visually-hidden">galaxy-download</span> Download</a>
 <pre class="mermaid">${esc(mermaidOf(wf, rel))}</pre>
 <h2>Inputs</h2>
 <table class="table table-striped"><thead><tr><th>Input</th><th>Label</th></tr></thead><tbody>
@@ -2573,7 +3083,7 @@ workflow-install -g GALAXY -a API_KEY -w workflow.ga --publish-workflows
 <script>mermaid.initialize({startOnLoad:true});</script>
 `
           return pageShell(
-            `${info.title} / ${stripTags(lite.title)} / ${String(data.topics[topic]?.title || topic)}`,
+            `${stripTags(info.title)} / ${stripTags(lite.title)} / ${String(data.topics[topic]?.title || topic)}`,
             body,
             scripts,
           )
@@ -2587,7 +3097,7 @@ workflow-install -g GALAXY -a API_KEY -w workflow.ga --publish-workflows
             .map(({ name, info }) => {
               const rel = `${info.dirRel}/${name}`
               const license = info.wf.license ? String(info.wf.license) : ''
-              return `<tr><td><a href="${esc(siteUrl)}/${esc(rel.replace(/\.ga$/, '.html'))}">${esc(info.title)}</a></td><td>${esc(fmtDay(modOf(rel)))}</td><td>${modCounts.get(rel) || 0}</td><td>${license ? `<a href="https://spdx.org/licenses/${esc(license)}">${esc(license)}</a>` : `<a href="https://spdx.org/licenses/CC-BY-4.0">CC-BY-4.0</a>`}</td><td>${info.tests ? ' ✅ ' : ' ❌ '}</td><td>${info.report ? ' ✅ ' : ' ❌ '}</td><td>${info.comments ? ' ✅ ' : ' ❌ '}</td></tr>`
+              return `<tr><td><a href="${esc(siteUrl)}/${esc(rel.replace(/\.ga$/, '.html'))}">${esc(stripTags(info.title))}</a></td><td>${esc(fmtDay(modOf(rel)))}</td><td>${modCounts.get(rel) || 0}</td><td>${license ? `<a href="https://spdx.org/licenses/${esc(license)}">${esc(license)}</a>` : `<a href="https://spdx.org/licenses/CC-BY-4.0">CC-BY-4.0</a>`}</td><td>${info.tests ? ' ✅ ' : ' ❌ '}</td><td>${info.report ? ' ✅ ' : ' ❌ '}</td><td>${info.comments ? ' ✅ ' : ' ❌ '}</td></tr>`
             })
             .join('\n')
           const body = `<section>
@@ -2684,11 +3194,142 @@ ${recHtml}
             body,
           )
         }
+        // GA4GH TRS endpoints + RO-Crate zip per workflow, mirroring
+        // _plugins/api.rb (TRS) + _plugins/gtn/ro-crate.rb. Workflow
+        // pages link both (trs_url for Galaxy import; rocrate.zip
+        // download button); neither was emitted, so both 404'd on the
+        // new site while resolving on the old. Files are emitted with
+        // .json keys exactly as the Ruby generator wrote them: the
+        // extensionless version URL cannot coexist on disk with the
+        // {wfname}/GALAXY/ directory (file-vs-directory collision,
+        // which fails the Rolldown write), and old hosting served
+        // the extensionless URL from the .json file ($uri.json
+        // fallback; direct .json URLs 404 there). Plain static
+        // servers without that fallback only resolve the .json form.
+        // Deviation: no graph.png sketch in the crate (Ruby renders
+        // it via Graphviz `dot`, unavailable in this build env), so
+        // the crate omits graph.png hasPart/image references.
+        const emitTrsAndCrate = (topic: string, lite: any, wfName: string, info: any, rel: string) => {
+          const wf = info.wf
+          const wfid = `${topic}-${lite.slug}`
+          const wfname = info.base.toLowerCase().replace(/[^a-z0-9]/g, '-')
+          const trsBase = `api/ga4gh/trs/v2/tools/${wfid}/versions/${wfname}`
+          const blob = JSON.stringify({
+            id: wfname,
+            url: `${siteUrl}/topics/${topic}/tutorials/${lite.slug}/tutorial.html`,
+            name: 'v1',
+            author: [],
+            descriptor_type: ['GALAXY'],
+          })
+          emitNew(`${trsBase}.json`, blob)
+          let gaText = ''
+          try {
+            gaText = fs.readFileSync(path.join(root, rel), 'utf8')
+          } catch {}
+          const descriptor = JSON.stringify({ content: gaText, checksum: [], url: null })
+          emitNew(`${trsBase}/GALAXY/descriptor.json`, descriptor)
+          // RO-Crate
+          const tutFm = readFm(`topics/${topic}/tutorials/${lite.slug}/tutorial.md`).fm
+          const creators = arrOf(wf.creator)
+          const creatorId = (c: any, i: number): string => {
+            const id = String(c?.identifier || '')
+            if (id) return /^https?:\/\//.test(id) ? id : `https://orcid.org/${id.replace(/^https:\/\/orcid\.org\//, '')}`
+            return `#creator-${wfname}-${i}`
+          }
+          const name2md = (id: string) =>
+            `[${nameOf(id)}](https://training.galaxyproject.org/training-material/hall-of-fame/${id}/)`
+          const contribLines: string[] = []
+          const pushContrib = (label: string, parts: string[]) => {
+            const clean = parts.filter(Boolean)
+            if (clean.length) contribLines.push(`**${label}**: ${clean.join(', ')}`)
+          }
+          pushContrib('Workflow Author(s)', creators.map((c: any) => String(c?.name || '')))
+          pushContrib('Tutorial Author(s)', authorsOf(tutFm).map(name2md))
+          pushContrib('Tutorial Contributor(s)', nonAuthorsOf(tutFm).map(name2md))
+          pushContrib('Funder(s)', idsOf(tutFm.contributions?.funding).map(name2md))
+          const featureLines: string[] = []
+          if (info.tests)
+            featureLines.push('* Includes [Galaxy Workflow Tests](https://training.galaxyproject.org/training-material/faqs/gtn/gtn_workflow_testing.html)')
+          if (info.report)
+            featureLines.push('* Includes a [Galaxy Workflow Report](https://training.galaxyproject.org/training-material/faqs/galaxy/workflows_report_view.html)')
+          if (info.comments)
+            featureLines.push('* Uses [Galaxy Workflow Comments](https://galaxyproject.org/news/2024-04-26-workflows-workflows-workflows/#-workflow-comments)')
+          if (info.subworkflows)
+            featureLines.push('* Uses [subworkflows](https://training.galaxyproject.org/training-material/topics/galaxy-interface/tutorials/workflow-editor/tutorial.html#embedding-a-workflow-within-a-workflow)')
+          const description = [
+            String(wf.annotation || ''),
+            '',
+            '## Associated Tutorial',
+            '',
+            `This workflows is part of the tutorial [${stripTags(lite.title)}](${siteUrl}/topics/${topic}/tutorials/${lite.slug}/tutorial.html), available in the [GTN](https://training.galaxyproject.org)`,
+            ...(featureLines.length ? ['', '## Features', '', ...featureLines] : []),
+            ...(contribLines.length ? ['', '## Thanks to...', '', contribLines.join('\n\n')] : []),
+          ].join('\n').trim()
+          const wfurlid = `${siteUrl}/${rel.replace(/\.ga$/, '.html')}`
+          const modYmd = modOf(rel)
+          const crate: any = {
+            '@context': ['https://w3id.org/ro/crate/1.1/context'],
+            '@graph': [
+              {
+                '@id': 'ro-crate-metadata.json',
+                '@type': 'CreativeWork',
+                about: { '@id': wfurlid },
+                conformsTo: { '@id': 'https://w3id.org/ro/crate/1.1' },
+              },
+              {
+                '@id': wfurlid,
+                '@type': 'Dataset',
+                name: String(wf.name || info.base),
+                description,
+                version: `${modCounts.get(rel) || 0}.0`,
+                license: wf.license ? `https://spdx.org/licenses/${wf.license}` : 'https://spdx.org/licenses/CC-BY-4.0',
+                datePublished: modYmd ? `${modYmd}T00:00:00.000+00:00` : '',
+                mainEntity: { '@id': `${wfname}.ga` },
+                hasPart: [{ '@id': `${wfname}.ga` }],
+              },
+              {
+                '@id': `${wfname}.ga`,
+                '@type': ['File', 'SoftwareSourceCode', 'ComputationalWorkflow'],
+                author: creators.map((c: any, i: number) => ({ '@id': creatorId(c, i) })),
+                name: String(wf.name || info.base),
+                programmingLanguage: { '@id': 'https://w3id.org/workflowhub/workflow-ro-crate#galaxy' },
+              },
+              {
+                '@id': 'https://w3id.org/workflowhub/workflow-ro-crate#galaxy',
+                '@type': 'ComputerLanguage',
+                identifier: { '@id': 'https://galaxyproject.org/' },
+                name: 'Galaxy',
+                url: { '@id': 'https://galaxyproject.org/' },
+                version: '23.1',
+              },
+              ...creators.map((c: any, i: number) => ({
+                '@id': creatorId(c, i),
+                '@type': String(c?.class || 'Person'),
+                name: String(c?.name || ''),
+              })),
+            ],
+          }
+          const modGa: any = JSON.parse(JSON.stringify(wf))
+          const cap = (t: string) => {
+            const s = t.replace(/^\^name:/i, '')
+            return s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : s
+          }
+          modGa.tags = [...new Set([...arrOf(modGa.tags).map((t: any) => cap(String(t))), 'GTN', 'Galaxy'])]
+          delete modGa.creator
+          const zip = zipStore([
+            { name: 'ro-crate-metadata.json', data: Buffer.from(JSON.stringify(crate, null, 2) + '\n', 'utf8') },
+            { name: `${wfname}.ga`, data: Buffer.from(JSON.stringify(modGa, null, 2) + '\n', 'utf8') },
+          ])
+          emitNew(`api/workflows/${topic}/${lite.slug}/${wfname}/rocrate.zip`, zip)
+        }
         for (const topic of Object.keys(data.topics || {}).sort()) {
           // Synthetic tag topics (by_tag_*) have no feeds/pages in the
           // Jekyll build (their tutorial pages live under the real topics).
           if (data.topics[topic]?.tag_based || topic.startsWith('by_tag_')) continue
-          for (const lite of (data.tutorialsByTopic || {})[topic] || []) {
+          // allLitesFor includes draft tutorials (see draftLitesFor):
+          // Jekyll emitted recordings + workflow pages for every
+          // material regardless of draft.
+          for (const lite of allLitesFor(topic)) {
             try {
               emitNew(
                 `topics/${topic}/tutorials/${lite.slug}/recordings/index.html`,
@@ -2712,6 +3353,11 @@ ${recHtml}
                 )
               } catch (e) {
                 console.warn(`[gtn] workflow page failed for ${rel}:`, e)
+              }
+              try {
+                emitTrsAndCrate(topic, lite, wfName, info, rel)
+              } catch (e) {
+                console.warn(`[gtn] TRS/RO-Crate emission failed for ${rel}:`, e)
               }
             }
             if (!infos.length) continue

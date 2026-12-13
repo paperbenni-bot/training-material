@@ -967,7 +967,7 @@ export function scanSite(root: string): GtnData {
       coverAlt = 'GTN logo with a multi-coloured star and the words Galaxy Training Network'
     }
     if (!/^https?:\/\//.test(cover)) {
-      cover = '/training-material/' + cover.replace(/^\//, '')
+      cover = '/training-material/' + cover.replace(/^\.?\//, '')
       if (!cover.startsWith('http')) data.fundAssets.push(cover.slice('/training-material/'.length))
     }
     newsItems.push({

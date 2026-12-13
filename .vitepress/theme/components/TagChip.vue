@@ -7,8 +7,21 @@ import { computed } from 'vue'
 const props = defineProps<{ tag: string }>()
 const label = computed(() => (props.tag || '').trim())
 const color = (tag: string) => (gtn.tagColors || {})[tag] || 'var(--vp-c-divider)'
+// Mirrors slugify() in generate-data.ts (tag page directory names).
+const slug = computed(() =>
+  label.value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, ''),
+)
 </script>
 
 <template>
-  <span v-if="label" class="gtn-tag" :style="{ '--tag-bg': color(label) }">{{ label }}</span>
+  <a
+    v-if="label"
+    class="gtn-tag"
+    :href="`/training-material/tags/${slug}/`"
+    :style="{ '--tag-bg': color(label) }"
+    >{{ label }}</a
+  >
 </template>
