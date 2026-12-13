@@ -3518,6 +3518,67 @@ function buildShortlinksGen(ctx: GenCtx): GenFileMap {
   for (const [name, target] of Object.entries<string>(ctx.shortlinks.name)) {
     emit(`short/${name}.html`, String(target))
   }
+  // jekyll-redirect-from stubs: per-page redirect_from aliases emit
+  // meta-refresh pages at the alias path (same template as shortlinks).
+  {
+    const onlyR = onlyTopics()
+    const seen = new Set<string>()
+    const aliasFile = (alias: string): string => {
+      const a = alias.trim().replace(/^\//, '').replace(/^training-material\//, '')
+      if (!a) return ''
+      if (a.endsWith('/')) return `${a}index.html`
+      const last = a.split('/').pop() || ''
+      if (!last.includes('.')) return `${a}.html`
+      return a.replace(/\.md$/, '.html')
+    }
+    const emitRedirectsFor = (rel: string) => {
+      if (onlyR && rel.startsWith('topics/') && !onlyR.includes(rel.split('/')[1])) return
+      let fm: Record<string, any>
+      try {
+        fm = readFmGen(ctx, rel).fm
+      } catch {
+        return
+      }
+      const rf = fm?.redirect_from
+      const list = Array.isArray(rf) ? rf : rf != null && rf !== '' ? [rf] : []
+      const relHtml = rel.replace(/\.md$/, '.html')
+      for (const raw of list) {
+        const fileName = aliasFile(String(raw ?? ''))
+        if (!fileName || fileName === relHtml || seen.has(fileName) || map.has(fileName)) continue
+        const twin = fileName.replace(/\.html$/, '.md')
+        if (
+          fs.existsSync(path.join(ctx.root, fileName)) ||
+          fs.existsSync(path.join(ctx.root, twin))
+        )
+          continue
+        seen.add(fileName)
+        emit(
+          fileName,
+          `https://training.galaxyproject.org/training-material/${relHtml}`,
+        )
+      }
+    }
+    const walkR = (dirRel: string) => {
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(path.join(ctx.root, dirRel), { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        const rel = `${dirRel}/${e.name}`
+        if (e.isDirectory()) walkR(rel)
+        else if (e.isFile() && (e.name.endsWith('.md') || /^slides.*\.html$/i.test(e.name)))
+          emitRedirectsFor(rel)
+      }
+    }
+    for (const d of ['topics', 'news', 'events', 'faqs', 'learning-pathways']) walkR(d)
+    try {
+      for (const f of fs.readdirSync(ctx.root).sort()) {
+        if (f.endsWith('.md')) emitRedirectsFor(f)
+      }
+    } catch {}
+  }
   return map
 }
 

@@ -145,9 +145,10 @@ upstream behaviour when the data is absent.
   full-corpus inventory (647k links) leaves broken targets that are
   also broken or stale upstream: tutorials deleted from the repo but
   still served by the stale production build, links to pages whose
-  sources no longer exist (upstream serves redirect stubs), citation
-  anchors missing on old split pages, the intentional fake testpage
-  link. Counts match repo truth rather than stale production.
+  sources no longer exist, citation anchors missing on old split
+  pages, the intentional fake testpage link. (Renamed-page
+  `redirect_from` stubs *are* emitted, matching upstream.) Counts
+  match repo truth rather than stale production.
 - Draft slides decks with empty authored bodies render as title +
   thank-you only (as authored).
 - Built-in local search index is large (13.8 MB production chunk;
