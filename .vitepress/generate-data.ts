@@ -451,7 +451,23 @@ function cleanSlidesBody(text: string): string {
       atSlideStart = false
       continue
     }
-    if (atSlideStart && propRe.test(line)) continue
+    if (atSlideStart && propRe.test(line)) {
+      // Remark slide names become fragment anchors on plain pages
+      // (old _plugins/plaintext-slides.rb: ^name:\s*([^ ]+)\s*$ ->
+      // <span id="<name>">...), so [x](#start)-style links resolve.
+      const nm = line.match(/^name:\s*([^\s]+)\s*$/)
+      if (nm) {
+        const anchor = nm[1].replace(/"/g, '&quot;')
+        if (out.length && out[out.length - 1].trim() !== '') out.push('')
+        out.push(
+          `<p><span id="${anchor}"><i class="fas fa-link" aria-hidden="true"></i> ${anchor} </span></p>`,
+        )
+        out.push('')
+        seenContent = true
+        atSlideStart = false
+      }
+      continue
+    }
     if (fenceM) fence = fenceM[1][0]
     out.push(line)
     if (trimmed === '---') atSlideStart = true
@@ -477,6 +493,13 @@ function stripNonAllowlistTags(text: string): string {
   return lines
     .map((line, idx) => {
       if (mask.has(idx)) return line
+      // Preserve the remark slide-name anchors emitted by
+      // cleanSlidesBody (old plaintext-slides.rb span structure);
+      // p/span are otherwise stripped here and the id would be lost.
+      if (
+        /^\s*<p><span id="[^"]+">(?:<i\b[^>]*><\/i>\s*)?.*<\/span><\/p>\s*$/.test(line)
+      )
+        return line
       return line
         .split(/(`[^`\n]*`)/g)
         .map((part, pid) => {

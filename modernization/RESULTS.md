@@ -8,8 +8,8 @@ Live preview (OpenTunnel → local VitePress dev server):
 
 | Build | Time | Output |
 |---|---|---|
-| Full site (`bun run build`) | **~3m04s wall** (exit 0, build 182s) | 3,802 HTML pages (incl. 706 contributor pages, 153 slides decks and 153 slides-plain pages), 985 MB, sitemap.xml, feed.xml |
-| One topic (`GTN_ONLY_TOPIC=introduction`) | ~22 s | subset |
+| Full site (`bun run build`) | **~5m27s wall** (exit 0, build 327s) | 10,532 HTML pages (incl. 833 hall-of-fame pages, tag/embed and by-tool pages, shortlink redirects, slides decks + plaintext), 1.83 GB, sitemap + feeds |
+| One topic (`GTN_ONLY_TOPIC=introduction`) | ~40–80 s (topic-dependent) | subset |
 | Dev server edit→preview | instant (Vite HMR) | `bun run dev` |
 
 For contrast, the Jekyll site ships a `serve-quick` mode that disables
@@ -20,8 +20,10 @@ toolchain here): upstream CI `deploy.yml` runs Dec 2026 took
 13.4–23.1 min end-to-end (median ~17 min) including metadata
 preparation (~7 min), search-index rebuild and notebook-site build;
 the `jekyll build` step itself was 2.7 min in the latest sampled run —
-the same ballpark as this POC's 182 s, but with a much heavier
-pipeline around it and `serve-quick` compromises for local iteration.
+the POC's 327 s full build is within ~2× of that bare step while
+emitting the generated API/feeds/pages upstream's pipeline produces
+around it, and local iteration (subset/dev) avoids the pipeline
+entirely.
 
 ## What works
 
@@ -137,6 +139,13 @@ upstream behaviour when the data is absent.
 - **Dev-mode generated pages** (recordings/workflow/watch) are
   lightweight renderers sharing URLs/anchors; production builds emit
   the full pages.
+- **Link-inventory residuals are authored-dead.** The final
+  full-corpus inventory (647k links) leaves broken targets that are
+  also broken or stale upstream: tutorials deleted from the repo but
+  still served by the stale production build, links to pages whose
+  sources no longer exist (upstream serves redirect stubs), citation
+  anchors missing on old split pages, the intentional fake testpage
+  link. Counts match repo truth rather than stale production.
 - Draft slides decks with empty authored bodies render as title +
   thank-you only (as authored).
 - Built-in local search index is large (13.8 MB production chunk;

@@ -517,7 +517,7 @@ const feedbackEntryId = computed(() => {
     </section>
 
     <section v-if="funders.length" class="gtn-footer-sec">
-      <h2>Funding</h2>
+      <h2 id="funding">Funding</h2>
       <p>These individuals or organisations provided funding support for the development of this resource:</p>
       <div class="gtn-funder-badges">
         <a v-for="f in funders" :key="f.id" class="gtn-funder-badge" :href="f.url || hallOfFameLink(gtn, f.id)">
@@ -581,7 +581,7 @@ const feedbackEntryId = computed(() => {
     </section>
 
     <section class="gtn-footer-sec">
-      <h2>Feedback</h2>
+      <h2 id="gtn-feedback">Feedback</h2>
       <p>
         Did you use this material as an instructor? Feel free to give us feedback on
         <a href="https://github.com/galaxyproject/training-material/issues/1452">how it went</a>.<br />

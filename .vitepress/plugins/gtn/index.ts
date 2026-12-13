@@ -235,7 +235,15 @@ function fixProseLinks(text: string, pageDir = '', absRefs?: Set<string>): strin
           return `<a href="/training-material/${joined}${suffix || ''}"${title} download>${label}</a>`
         },
       )
-      l = l.replace(/(\b(?:href|src)=")\/(?!\/|training-material\/)/g, '$1/training-material/')
+      // /workflows/trs_import stays origin-root-relative: it targets the
+      // Galaxy server serving this page through the proxy (and the
+      // GTN TRS-import backup page at the origin root), not a file
+      // under /training-material/ — base-prefixing breaks it (old site
+      // emitted the root-relative form from faqs/galaxy/workflows_run_ds.md).
+      l = l.replace(
+        /(\b(?:href|src)=")\/(?!\/|training-material\/|workflows\/trs_import\b)/g,
+        '$1/training-material/',
+      )
       l = l.replace(/<a\b([^>]*?)>/gi, (m, attrs: string) => {
         const hrefM = attrs.match(/\bhref\s*=\s*"([^"]*)"|\bhref\s*=\s*'([^']*)'/i)
         const href = hrefM ? hrefM[1] ?? hrefM[2] ?? '' : ''
@@ -295,9 +303,9 @@ function fixMissingAssets(text: string, fileDir: string, root: string): string {
  *  the /training-material base explicitly. */
 function prefixDeckBaseLinks(text: string): string {
   return text
-    .replace(/(\]\()(\/(?!\/|training-material\/))/g, '$1/training-material/')
-    .replace(/(\bhref=")(\/(?!\/|training-material\/))/g, '$1/training-material/')
-    .replace(/(\bsrc=")(\/(?!\/|training-material\/))/g, '$1/training-material/')
+    .replace(/(\]\()(\/(?!\/|training-material\/|workflows\/trs_import\b))/g, '$1/training-material/')
+    .replace(/(\bhref=")(\/(?!\/|training-material\/|workflows\/trs_import\b))/g, '$1/training-material/')
+    .replace(/(\bsrc=")(\/(?!\/|training-material\/|workflows\/trs_import\b))/g, '$1/training-material/')
 }
 
 /* =====================================================================
@@ -4791,7 +4799,21 @@ function buildGeneratedFilesGen(root: string, data: any): GenFileMap {
     for (const [k, v] of m) out.set(k, v)
   }
   merge(buildApiFilesGen(ctx, mats, topTools))
-  const topics = [...mats.byTopic.keys()].sort()
+  // Named tag_based topics (one-health, covid19, ...) have no tutorials
+  // dir of their own but DO get per-topic feeds on the old site
+  // (feeds.rb iterates list_topics = every site.data topic with an
+  // editorial_board, tag_based included; verified live:
+  // feeds/one-health-month.w.html et al. return 200). Their materials
+  // are cross-topic tutorials carrying the topic as a tag, which the
+  // bucket filter in matrixDigestGen/matrixItemizedGen selects.
+  const tagTopics = Object.keys(ctx.data.topics || {}).filter(
+    (t: string) =>
+      ctx.data.topics[t]?.tag_based &&
+      !t.startsWith('by_tag_') &&
+      (ctx.data.tutorialsByTopic?.[t]?.length || 0) > 0 &&
+      !mats.byTopic.has(t),
+  )
+  const topics = [...mats.byTopic.keys(), ...tagTopics].sort()
   const bucket = buildBucketGen(ctx, mats)
   merge(buildFeedsGen(ctx, bucket, topics))
   merge(buildByToolFilesGen(ctx, topTools))
@@ -4816,7 +4838,10 @@ function devBadgeGen(ctx: GenCtx, idRaw: any): string {
   let avatar = `https://avatars.githubusercontent.com/${id}?s=36`
   if (person?.avatarUrl) {
     const a = String(person.avatarUrl)
-    avatar = /^https?:\/\//.test(a) ? a.replace(/\?s=72$/, '?s=36') : GTN_BASE + '/' + a.replace(/^\//, '')
+    // avatarUrl may already carry the /training-material base (scan fallback):
+    // strip it before re-prefixing so the base is never doubled.
+    const rel = a.replace(/^\//, '').replace(/^training-material\//, '')
+    avatar = /^https?:\/\//.test(a) ? a.replace(/\?s=72$/, '?s=36') : GTN_BASE + '/' + rel
   }
   return `<a href="/training-material/hall-of-fame/${escXmlTop(id)}/" class="contributor-badge-inline contributor-${escXmlTop(id)}"><img src="${escXmlTop(avatar)}" alt="${escXmlTop(name)} avatar" width="36" class="avatar" /> ${escXmlTop(name)}</a>`
 }
@@ -4904,10 +4929,14 @@ function devWorkflowPageGen(root: string, topic: string, slug: string, htmlName:
   const wfid = `${topic}-${slug}`
   const wfname = info.base.toLowerCase().replace(/[^a-z0-9]/g, '-')
   const trs = `${GTN_SITE}/api/ga4gh/trs/v2/tools/${wfid}/versions/${wfname}`
-  const servers = ((ctx.data as any).serversFull || []).map(
-    (s: any) =>
-      `<li class="dropdown-item"><a href="${escXmlTop(s.url)}/workflows/trs_import?run_form=true&amp;trs_url=${escXmlTop(trs)}">${escXmlTop(s.human || s.name)}</a></li>`,
-  )
+  // Skip url-less server entries: `${s.url}/workflows/...` would
+  // degrade to a root-relative /workflows/trs_import href.
+  const servers = ((ctx.data as any).serversFull || [])
+    .filter((s: any) => s?.url)
+    .map(
+      (s: any) =>
+        `<li class="dropdown-item"><a href="${escXmlTop(s.url)}/workflows/trs_import?run_form=true&amp;trs_url=${escXmlTop(trs)}">${escXmlTop(s.human || s.name)}</a></li>`,
+    )
   const body = `<section>
 <hgroup><h1 data-toc-skip>${escXmlTop(stripTagsTop(info.wf?.name || info.base))}</h1><p>${escXmlTop(wfid)}/${escXmlTop(wfname)}</p></hgroup>
 ${info.annotation ? `<p>${escXmlTop(String(info.annotation))}</p>` : ''}
@@ -6382,13 +6411,16 @@ export function copyAbsoluteAssetsPlugin(
       }
     },
     generateBundle(_options: any, bundle: Record<string, any>) {
+      const emittedCopies = new Set<string>()
       const emitCopy = (fileName: string, src: string) => {
         const clean = path.posix.normalize(fileName.split(/[?#]/)[0])
+        if (emittedCopies.has(clean)) return
         // Never clobber a file an earlier plugin already emitted at the
         // same path (rendered slides decks, generated notebooks): the
         // source copy would otherwise overwrite the rendered output
         // for exactly those decks that prose links reference.
         if (Object.prototype.hasOwnProperty.call(bundle, clean)) return
+        emittedCopies.add(clean)
         // Deck sources are Jekyll templates rendered by gtnMdPlugin;
         // never copy one verbatim (raw frontmatter/Liquid deck in
         // dist). If gtnMdPlugin did not render it (excluded topic in
@@ -6690,9 +6722,10 @@ export function copyAbsoluteAssetsPlugin(
                   let avatar = `https://avatars.githubusercontent.com/${id}?s=36`
                   if (person?.avatarUrl) {
                     const a = String(person.avatarUrl)
+                    const rel = a.replace(/^\//, '').replace(/^training-material\//, '')
                     avatar = /^https?:\/\//.test(a)
                       ? a.replace(/\?s=72$/, '?s=36')
-                      : '/training-material/' + a.replace(/^\//, '')
+                      : '/training-material/' + rel
                   }
                   return `<a href="/training-material/hall-of-fame/${xmlEsc(id)}/" class="contributor-badge-inline contributor-${xmlEsc(id)}"><img src="${xmlEsc(avatar)}" alt="${name} avatar" width="36" class="avatar" /> ${name}</a>`
                 }
@@ -6806,6 +6839,92 @@ ${sections}
         }
       }
       for (const d of opts.extraDirs || []) walk(path.join(root, d), d)
+      // Static trees Jekyll copied wholesale + Swagger UI statics.
+      // Absolute-path refs (/topics/<t>/images/..., /assets/images/)
+      // and deck-relative refs 404 in dist unless the files land
+      // there; the ref-driven loop above only emits files prose
+      // references resolved as assets. Emit the same relative paths
+      // here (emitCopy skips names already in the bundle / already
+      // copied, so generated files like api/swagger.json are never
+      // clobbered).
+      walk(path.join(root, 'assets'), 'assets')
+      {
+        const onlyStatic = onlyTopics()
+        const STATIC_SUBDIRS = /^(images|data|files|test-data)$/i
+        const walkStaticSubtrees = (dir: string, rel: string) => {
+          let entries: fs.Dirent[]
+          try {
+            entries = fs.readdirSync(dir, { withFileTypes: true })
+          } catch {
+            return
+          }
+          for (const e of entries) {
+            const p = path.join(dir, e.name)
+            const r = `${rel}/${e.name}`
+            if (e.isDirectory()) {
+              if (STATIC_SUBDIRS.test(e.name)) walk(p, r)
+              else walkStaticSubtrees(p, r)
+            }
+          }
+        }
+        // Standalone tutorial HTML reports (krona_*.html, recentrifuge
+        // reports, homework pages, RO-Crate previews): authored .html
+        // files under topics/<t>/ that are not slides decks (emitCopy
+        // skips those) and not the twin of a .md VP page.
+        const walkTutorialHtml = (dir: string, rel: string) => {
+          let entries: fs.Dirent[]
+          try {
+            entries = fs.readdirSync(dir, { withFileTypes: true })
+          } catch {
+            return
+          }
+          for (const e of entries) {
+            const p = path.join(dir, e.name)
+            const r = `${rel}/${e.name}`
+            if (e.isDirectory()) {
+              if (!STATIC_SUBDIRS.test(e.name)) walkTutorialHtml(p, r)
+            } else if (
+              /\.html$/i.test(e.name) &&
+              !/^slides/i.test(e.name) &&
+              !fs.existsSync(p.replace(/\.html$/i, '.md'))
+            ) {
+              emitCopy(r, p)
+            }
+          }
+        }
+        let topicDirs: string[] = []
+        try {
+          topicDirs = fs.readdirSync(path.join(root, 'topics'))
+        } catch {}
+        for (const topic of topicDirs.sort()) {
+          if (onlyStatic && !onlyStatic.includes(topic)) continue
+          walkStaticSubtrees(path.join(root, 'topics', topic), `topics/${topic}`)
+          walkTutorialHtml(path.join(root, 'topics', topic), `topics/${topic}`)
+          // Loose assets directly in tutorial dirs (absolute-path refs
+          // Vite's import bundling never sees).
+          try {
+            const tutRoot = path.join(root, 'topics', topic, 'tutorials')
+            for (const s of fs.readdirSync(tutRoot).sort()) {
+              const sDir = path.join(tutRoot, s)
+              try {
+                if (!fs.statSync(sDir).isDirectory()) continue
+                for (const f of fs.readdirSync(sDir)) {
+                  if (/\.(md|html)$/i.test(f)) continue
+                  emitCopy(`topics/${topic}/tutorials/${s}/${f}`, path.join(sDir, f))
+                }
+              } catch {}
+            }
+          } catch {}
+        }
+        for (const d of ['events', 'news', 'shared', 'faqs']) {
+          walkStaticSubtrees(path.join(root, d), d)
+        }
+      }
+      try {
+        for (const f of fs.readdirSync(path.join(root, 'api')).sort()) {
+          if (/^(swagger-ui|favicon)/.test(f)) emitCopy(`api/${f}`, path.join(root, 'api', f))
+        }
+      } catch {}
 
       // Atom feed of recent news (mirrors _plugins/feeds.rb main feed)
       if (opts.news?.length) {
@@ -7329,9 +7448,10 @@ ${items}
           let avatar = `https://avatars.githubusercontent.com/${id}?s=36`
           if (person?.avatarUrl) {
             const a = String(person.avatarUrl)
+            const rel = a.replace(/^\//, '').replace(/^training-material\//, '')
             avatar = /^https?:\/\//.test(a)
               ? a.replace(/\?s=72$/, '?s=36')
-              : '/training-material/' + a.replace(/^\//, '')
+              : '/training-material/' + rel
           }
           return `<a href="/training-material/hall-of-fame/${esc(id)}/" class="contributor-badge-inline contributor-${esc(id)}"><img src="${esc(avatar)}" alt="${esc(name)} avatar" width="36" class="avatar" /> ${esc(name)}</a>`
         }
@@ -7548,7 +7668,12 @@ ${extraScripts}</body>
         for (const topic of Object.keys(data.topics || {}).sort()) {
           // Synthetic tag topics (by_tag_*) have no feeds/pages in the
           // Jekyll build (their tutorial pages live under the real topics).
-          if (data.topics[topic]?.tag_based || topic.startsWith('by_tag_')) continue
+          // Named tag_based topics (one-health etc.) DO: feeds.rb
+          // iterates list_topics (editorial_board topics, tag_based
+          // included) and their feed.xml/month.w.html return 200 live.
+          // Their lites are cross-topic (lite.topic = owning topic), so
+          // paths below resolve via lite.topic, not the feed topic.
+          if (topic.startsWith('by_tag_')) continue
           const topicTitle = String(data.topics[topic].title || topic)
           const items: any[] = []
           const pushItem = (it: any) => {
@@ -7565,7 +7690,7 @@ ${extraScripts}</body>
           // covers the same set. Defined in the first topic iteration
           // scope but assigned per-topic via draftLitesFor below.
           const pushWorkflowFeedItems = (lite: any) => {
-            const dirRel2 = `topics/${topic}/tutorials/${lite.slug}`
+            const dirRel2 = `topics/${lite.topic || topic}/tutorials/${lite.slug}`
             for (const wfName of lite.workflows || []) {
               const rel = `${dirRel2}/workflows/${wfName}`
               const info = wfInfo(rel)
@@ -7590,7 +7715,7 @@ ${extraScripts}</body>
             }
           }
           for (const lite of (data.tutorialsByTopic || {})[topic] || []) {
-            const dirRel = `topics/${topic}/tutorials/${lite.slug}`
+            const dirRel = `topics/${lite.topic || topic}/tutorials/${lite.slug}`
             const tutRel = `${dirRel}/tutorial.md`
             const sliRel = `${dirRel}/slides.html`
             const tut = lite.handsOn ? readFm(tutRel) : null
@@ -7728,10 +7853,10 @@ ${extraScripts}</body>
           for (const lite of (data.tutorialsByTopic || {})[topic] || []) {
             try {
               for (const f of fs.readdirSync(
-                path.join(root, `topics/${topic}/tutorials/${lite.slug}/faqs`),
+                path.join(root, `topics/${lite.topic || topic}/tutorials/${lite.slug}/faqs`),
               ))
                 if (f.endsWith('.md'))
-                  pushFaq(`topics/${topic}/tutorials/${lite.slug}/faqs/${f}`)
+                  pushFaq(`topics/${lite.topic || topic}/tutorials/${lite.slug}/faqs/${f}`)
             } catch {}
           }
           // news posts tagged with this topic. Use the scan's url
@@ -7950,7 +8075,7 @@ ${hubId ? `<a style="margin-bottom: 0.2rem" href="https://workflowhub.eu/workflo
 <span class="dropdown">
 <button class="btn btn-primary dropdown-toggle" type="button" data-toggle="dropdown" aria-expanded="false"><img src="/training-material/assets/images/galaxylogo.png" style="height: 16px" alt="galaxy logo"/> Run Workflow in Galaxy</button>
 <ul class="dropdown-menu">
-${servers.map((s: any) => `<li class="dropdown-item"><a href="${esc(s.url)}/workflows/trs_import?run_form=true&amp;trs_url=${esc(trs)}">${esc(s.human || s.name)}</a></li>`).join('\n')}
+${servers.filter((s: any) => s?.url).map((s: any) => `<li class="dropdown-item"><a href="${esc(s.url)}/workflows/trs_import?run_form=true&amp;trs_url=${esc(trs)}">${esc(s.human || s.name)}</a></li>`).join('\n')}
 <li class="dropdown-item hide-when-galaxy-proxy-active"><a href="https://my.galaxy.training/?path=/workflows/trs_import%3Frun_form=true%26trs_url=${encodeURIComponent(trs)}">Import to another server (≥23.0+ only!)</a></li>
 </ul>
 </span>
@@ -8436,7 +8561,14 @@ function buildSlidesDeck(
       const orcidImg = person.orcid
         ? `<img src="/training-material/assets/images/orcid.png" alt="orcid logo" width="36" height="36"/>`
         : ''
-      return `<a href="/training-material/hall-of-fame/${esc(pid)}/" class="contributor-badge contributor-${esc(pid)}">${orcidImg}<img src="${esc(String(person.avatarUrl || '/training-material/assets/images/avatar.png'))}" alt="${esc(name)}"/>${esc(name)}</a>`
+      // Canonical single-base avatar URL: avatarUrl may be absolute
+      // (github), already /training-material-prefixed (scan fallback),
+      // or a bare /assets/... path; normalize to exactly one base.
+      const rawAvatar = String(person.avatarUrl || '/training-material/assets/images/avatar.png')
+      const avatarSrc = /^https?:\/\//.test(rawAvatar)
+        ? rawAvatar.replace(/\?s=72$/, '?s=36')
+        : '/training-material/' + rawAvatar.replace(/^\//, '').replace(/^training-material\//, '')
+      return `<a href="/training-material/hall-of-fame/${esc(pid)}/" class="contributor-badge contributor-${esc(pid)}">${orcidImg}<img src="${esc(avatarSrc)}" alt="${esc(name)}"/>${esc(name)}</a>`
     })
     .filter(Boolean)
   const authorLine = authorBadges.length
