@@ -16,6 +16,7 @@ export interface TutorialLite {
    *  tag-based topic pages, whose entries come from other topics). */
   topic: string
   subtopic?: string
+  priority?: number
   level?: string
   time_estimation?: string
   description?: string
@@ -861,6 +862,7 @@ export function scanSite(root: string): GtnData {
           ? String(fm.title || slug)
           : stripHtml(String(fm.title || slug)),
         subtopic: fm.subtopic ? String(fm.subtopic) : undefined,
+        priority: typeof fm.priority === 'number' ? fm.priority : undefined,
         level: fm.level ? String(fm.level) : undefined,
         time_estimation: fm.time_estimation ? String(fm.time_estimation) : undefined,
         description: fm.description ? stripHtml(String(fm.description)) : undefined,
@@ -916,7 +918,10 @@ export function scanSite(root: string): GtnData {
         })
       }
     }
-    list.sort((a, b) => a.title.localeCompare(b.title))
+    // Jekyll orders materials by [priority, title] within a subtopic.
+    list.sort(
+      (a, b) => (a.priority ?? 999) - (b.priority ?? 999) || a.title.localeCompare(b.title),
+    )
     data.tutorialsByTopic[topicName] = list
   }
 

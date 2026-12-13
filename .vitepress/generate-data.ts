@@ -629,6 +629,7 @@ export function generateData(root: string) {
       topic: t.topic,
       title: t.title,
       subtopic: t.subtopic,
+      priority: t.priority,
       level: t.level,
       time_estimation: t.time_estimation,
       description: t.description,
