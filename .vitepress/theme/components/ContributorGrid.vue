@@ -104,6 +104,11 @@ const personHasPage = (p: any): boolean => {
 const funders = computed(() =>
   ((gtn as any).funders || []).filter((f: any) => f && (f.name || f.id)),
 )
+// Org/grant hall pages are generated for hasPage funders; link those
+// internally (upstream hall-of-fame.html cards link to the entity
+// page), otherwise fall back to the external URL.
+const funderHref = (f: any): string | undefined =>
+  f?.hasPage ? `/training-material/hall-of-fame/${f.id}/` : f?.url || undefined
 const funderKind = (f: any): 'grant' | 'organisation' | '' => {
   const k = String(f?.kind || f?.type || '').toLowerCase()
   if (k.includes('grant') || k.includes('fund')) return 'grant'
@@ -159,11 +164,11 @@ const funderSections = computed(() => {
       <h2>{{ section.title }}</h2>
       <div class="gtn-contrib-cards">
         <component
-          :is="f.url ? 'a' : 'div'"
+          :is="funderHref(f) ? 'a' : 'div'"
           v-for="f in section.items"
           :key="f.id"
           class="gtn-contrib-card"
-          :href="f.url || undefined"
+          :href="funderHref(f)"
         >
           <img v-if="f.avatar" :src="f.avatar" :alt="f.name" loading="lazy" />
           <span class="gtn-contrib-name">{{ f.name }}</span>

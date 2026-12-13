@@ -32,7 +32,8 @@ const _pos = (v: any) => (typeof v === 'number' && v > 0 ? v : null)
 const hofStats = computed(() =>
   _pos(totals.tutorials) && _pos(totals.topics) && _pos(totals.contributors) ? totals : null,
 )
-const funderHref = (f: any) => f.url || hallOfFameLink(gtn, f.id)
+const funderHref = (f: any) =>
+  f?.hasPage ? `/training-material/hall-of-fame/${f.id}/` : f.url || hallOfFameLink(gtn, f.id)
 const fmtDate = (d: string) =>
   new Date(d + 'T00:00:00').toLocaleDateString('en-GB', {
     weekday: 'short',

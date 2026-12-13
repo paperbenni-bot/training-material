@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import { execSync } from 'node:child_process'
 import { compile as sassCompile } from 'sass'
 import { stringify as stringifyYaml } from 'yaml'
-import { scanSite, parseFrontmatter, onlyTopics } from './gtn-scan.ts'
+import { scanSite, parseFrontmatter } from './gtn-scan.ts'
 import { expandLiquid } from './plugins/gtn/expand.ts'
 import {
   dedupeFrontmatter,
@@ -31,6 +31,8 @@ function generateContributorPages(root: string, data: ReturnType<typeof scanSite
   for (const id of Object.keys(data.contributors)) {
     if (/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) wanted.add(id)
   }
+  // Org/grant pages live in the same directory; keep their dirs.
+  for (const f of data.funders || []) if ((f as any).hasPage) wanted.add(f.id)
   // Remove stale generated dirs only (idempotent: unchanged files are
   // not rewritten, so the dev watcher does not restart-loop).
   try {
@@ -41,100 +43,197 @@ function generateContributorPages(root: string, data: ReturnType<typeof scanSite
     }
   } catch {}
 
-  // scanSite's byContributor excludes draft tutorials
-  // (fm draft: true), but Jekyll's author-page generator pushes
-  // every tutorial_hands_on page regardless of draft, and
-  // VitePress renders draft tutorial pages. Append any on-disk
-  // tutorial.md entries missing from byContributor (deduped by
-  // link) so hall-of-fame lists match the old site.
-  const extraByContributor = new Map<string, { title: string; link: string }[]>()
-  {
-    const knownLinks = new Map<string, Set<string>>()
-    for (const [cid, list] of Object.entries(data.byContributor || {})) {
-      knownLinks.set(cid, new Set(list.map((t: any) => t.link)))
-    }
-    const pushExtra = (rawId: string, entry: { title: string; link: string }) => {
-      const id = String(rawId || '').trim()
-      if (!id) return
-      const key =
-        id in data.contributors
-          ? id
-          : Object.keys(data.contributors).find((k) => k.toLowerCase() === id.toLowerCase())
-      if (!key) return
-      if (!knownLinks.has(key)) knownLinks.set(key, new Set())
-      if (knownLinks.get(key)!.has(entry.link)) return
-      knownLinks.get(key)!.add(entry.link)
-      const arr = extraByContributor.get(key) || []
-      arr.push(entry)
-      extraByContributor.set(key, arr)
-    }
-    try {
-      const onlyT = onlyTopics()
-      for (const topic of fs.readdirSync(path.join(root, 'topics')).sort()) {
-        // Subset builds: scanSite filters byContributor to the only
-        // topics; keep hall lists consistent (no links to excluded
-        // topics' pages, which are srcExcluded from subset dists).
-        if (onlyT && !onlyT.includes(topic)) continue
-        let slugs: string[] = []
-        try {
-          slugs = fs.readdirSync(path.join(root, 'topics', topic, 'tutorials'))
-        } catch {
-          continue
-        }
-        for (const slug of slugs.sort()) {
-          const rel = `topics/${topic}/tutorials/${slug}/tutorial.md`
-          let fm: Record<string, any>
-          try {
-            fm = parseFrontmatter(dedupeFrontmatter(fs.readFileSync(path.join(root, rel), 'utf8'))).fm
-          } catch {
-            continue
-          }
-          const raw: any[] =
-            (fm.contributors as any[]) || (fm.contributions?.authorship as any[]) || []
-          const entry = {
-            title: plainTitle(fm, slug),
-            link: `/training-material/topics/${topic}/tutorials/${slug}/tutorial.html`,
-          }
-          for (const x of raw) {
-            const cid = String(
-              typeof x === 'object' && x !== null ? (x as any).userid ?? (x as any).id ?? '' : x,
-            )
-            pushExtra(cid, entry)
-          }
-        }
-      }
-    } catch {}
+  // Full sections mirroring _layouts/contributor_index.html, from
+  // the scan's contributorMaterials (author-page.rb pusher: all
+  // contribution roles, drafts included, grouped by material with
+  // raw-count headings). Subset builds stay consistent because the
+  // scan only indexes included topics' tutorials/slides/FAQs.
+  const ACT_ICONS: Record<string, [string, string]> = {
+    authorship: ['✍️', 'This person wrote the bulk of the training material'],
+    translation: ['🌐', 'This person did the translation and localisation of this text'],
+    editing: ['📝', 'This person edited the text'],
+    infrastructure: ['🖥', 'This person managed and provided infrastructure'],
+    testing: ['⚙️', 'This person tested the tutorial'],
+    reviewing: ['🧐', 'This person reviewed this material for accuracy and correctness'],
+    ux: ['✨', 'This person contributed UX or Design improvements'],
+    funding: ['💵', 'These individuals or organisations provided funding support'],
+    data: ['🖥', 'This person generated some of the underlying data'],
+    maintainer: ['⚒', 'These individuals or organisations are responsible for maintaining this resource'],
+    captioner: ['💬', 'These individuals or organisations are responsible for hand curating the captions of a video'],
+    speaker: ['🗣', 'These individuals produced a video recording of a training material'],
+    organisers: ['🎪', 'These individuals or organisations were responsible for organising an event'],
+    instructors: ['🧑‍🏫', 'These individuals taught at an event'],
   }
+  const actIcons = (acts: string[]) =>
+    acts
+      .map((a) => {
+        const hit = ACT_ICONS[a]
+        return hit ? `<abbr title="${esc(hit[1])}">${hit[0]}</abbr>` : esc(a)
+      })
+      .join(' ')
+  const storyByUser = new Map(
+    ((data as any).philosophyStories || []).map((s: any) => [String(s.username).toLowerCase(), s]),
+  )
+  const orgName = (oid: string) =>
+    (data.funders || []).find((f: any) => f.id === oid)?.name ||
+    (data.contributors as any)[oid]?.name ||
+    oid
+  const topicTitle = (t?: string) => (t ? (data.topics as any)[t]?.title || t : '')
 
   for (const id of Object.keys(data.contributors)) {
     const c = data.contributors[id]
     if (!c) continue
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) continue
-    const tuts = [...(data.byContributor[id] || []), ...(extraByContributor.get(id) || [])]
+    const cm: any = (data.contributorMaterials as any)[id] || {
+      tutorials: [], slides: [], pathways: [], faqs: [], events: [], videos: [], news: [],
+      editors: [], counts: { tutorials: 0, slides: 0, pathways: 0, faqs: 0, events: 0, videos: 0, news: 0, editors: 0 },
+    }
+    const counts = cm.counts
     const avatar = c.avatarUrl.replace('?s=72', '?s=120')
-    const links: string[] = []
-    if (c.github) links.push(`- GitHub: [${esc(id)}](https://github.com/${id})`)
-    if (c.orcid) links.push(`- ORCID: [${esc(c.orcid)}](https://orcid.org/${esc(c.orcid)})`)
-    if (c.url) links.push(`- Website: [${esc(c.url)}](${c.url})`)
-    const tutList = [...tuts]
-      .sort((a, b) => a.title.localeCompare(b.title))
-      .map((t) => `- [${t.title.replace(/[\[\]]/g, '')}](${t.link})`)
-      .join('\n')
-    const md = `---
-title: ${JSON.stringify(c.name)}
-description: ${JSON.stringify(`Contributor page for ${c.name}`)}
----
+    const parts: string[] = []
+    parts.push(`# ${esc(c.name)}`)
+    parts.push(`<img src="${avatar}" alt="${esc(c.name)} avatar" width="120" />`)
+    if ((c as any).inMemoriam) {
+      parts.push(`> **In Memoriam**\n>\n> ${(c as any).inMemoriam}`)
+    }
+    if (c.bio) parts.push(c.bio)
+    const affil = (ids: string[] | undefined, heading: string) => {
+      if (!ids?.length) return
+      parts.push(`## ${heading}\n\n${ids.map((o) => `- ${esc(orgName(o))}`).join('\n')}`)
+    }
+    affil((c as any).affiliations, 'Affiliations')
+    affil((c as any).formerAffiliations, 'Former Affiliations')
+    parts.push(
+      `## Contributions\n\nThe following list includes only slides and tutorials where the individual or organisation has been added to the contributor list. This may not include the sum total of their contributions to the training materials (e.g. GTN css or design, tutorial datasets, workflow development, etc.) unless described by a news post.`,
+    )
+    if (counts.editors > 0) {
+      const items = cm.editors
+        .map((e: any) =>
+          e.layout === 'learning-pathway'
+            ? `- Learning Pathway: [${e.title.replace(/[\[\]]/g, '')}](${e.link})`
+            : `- Topic: [${e.title.replace(/[\[\]]/g, '')}](${e.link})`,
+        )
+        .join('\n')
+      parts.push(
+        `### ${counts.editors} Editorial Role${counts.editors > 1 ? 's' : ''}\n\nThis contributor has taken on additional responsibilities as an editor for the following topics. They are responsible for ensuring that the content is up to date, accurate, and follows GTN best practices.\n\n${items}`,
+      )
+    }
+    const section = (
+      heading: string,
+      count: number,
+      items: any[],
+      withTopic: boolean,
+    ) => {
+      if (!items.length || !count) return
+      const list = items
+        .map((t: any) => {
+          const prefix =
+            withTopic && t.topic
+              ? `[${topicTitle(t.topic).replace(/[\[\]]/g, '')}](/training-material/topics/${t.topic}/) / `
+              : ''
+          const icons = t.activities?.length ? ` ${actIcons(t.activities)}` : ''
+          return `- ${prefix}[${String(t.title).replace(/[\[\]]/g, '')}](${t.link})${icons}`
+        })
+        .join('\n')
+      parts.push(`### ${heading}\n\n${list}`)
+    }
+    section(`${counts.tutorials} Tutorial${counts.tutorials === 1 ? '' : 's'}`, counts.tutorials, cm.tutorials, true)
+    section(`${counts.slides} Slide${counts.slides === 1 ? '' : 's'}`, counts.slides, cm.slides, true)
+    section(
+      `${counts.pathways} Learning Pathway${counts.pathways === 1 ? '' : 's'}`,
+      counts.pathways,
+      cm.pathways,
+      false,
+    )
+    section(`${counts.faqs} FAQ${counts.faqs === 1 ? '' : 's'}`, counts.faqs, cm.faqs, true)
+    section(
+      `${counts.videos} Video Recording${counts.videos === 1 ? '' : 's'}`,
+      counts.videos,
+      cm.videos,
+      true,
+    )
+    section(`${counts.events} Event${counts.events === 1 ? '' : 's'}`, counts.events, cm.events, false)
 
-# ${esc(c.name)}
+    // "Your Contributor Card" counts line (counts_fmt upstream).
+    const countLabels: [number, string][] = [
+      [counts.tutorials, 'Tutorials'],
+      [counts.slides, 'Slides'],
+      [counts.pathways, 'Learning pathways'],
+      [counts.faqs, 'FAQs'],
+      [counts.videos, 'Video recordings'],
+      [counts.events, 'Events'],
+      [counts.news, 'News'],
+    ]
+    const cardCounts = countLabels
+      .filter(([n]) => n > 0)
+      .sort((a, b) => b[0] - a[0])
+      .map(([n, label]) => `${n} ${label}`)
+    if (counts.editors > 0) cardCounts.push('Editorial Board')
+    const maintainerTitles = cm.editors
+      .filter((e: any) => e.layout !== 'learning-pathway')
+      .map((e: any) => e.title)
+    parts.push(
+      `### Your Contributor Card\n\n![${esc(c.name)} avatar](${avatar}) ${esc((c as any).short_name || c.name)}\n\n${
+        maintainerTitles.length
+          ? `Editorial board member for ${maintainerTitles.join(', ')}\n\n`
+          : ''
+      }${cardCounts.join(' · ')}\n\nGTN contributor since ${(c as any).joined || ''}`,
+    )
 
-<img src="${avatar}" alt="${esc(c.name)} avatar" width="120" />
+    // GitHub activity (metadata/github.yml via the scan).
+    if ((c as any).github !== false) {
+      const gh: any = ((data as any).githubByAuthor || {})[id]
+      const prLi = (p: any) =>
+        `- ${p.author && p.author.toLowerCase() !== id.toLowerCase() ? `<img src="https://github.com/${esc(p.author)}.png?s=20" alt="${esc(p.author)}" width="20" /> ` : ''}[${
+          String(p.title).replace(/[\[\]]/g, '')
+        }](${p.url})${p.labels?.length ? ` (${p.labels.slice(0, 5).join(', ')})` : ''}`
+      const ghParts = [
+        `### GitHub Activity\n\n[Issues Reported](https://github.com/galaxyproject/training-material/issues?q=+is%3Aissue+author%3A${id})`,
+      ]
+      if (gh?.prsCount > 0) {
+        ghParts.push(
+          `#### ${gh.prsCount} Merged Pull Requests\n\nSee all of the [Pull Requests](https://github.com/galaxyproject/training-material/pulls?q=is%3Apr+author%3A${id}) and [Commits](https://github.com/galaxyproject/training-material/commits?author=${id}) by ${esc(c.name)}.\n\n${(gh.prsRecent || []).map(prLi).join('\n')}`,
+        )
+      }
+      if (gh?.reviewsCount > 0) {
+        ghParts.push(
+          `#### Reviewed ${gh.reviewsCount} PRs\n\nWe love our community reviewing each other's work!\n\n${(gh.reviewsRecent || []).map(prLi).join('\n')}`,
+        )
+      }
+      parts.push(ghParts.join('\n\n'))
+    }
 
-${c.bio ? `${c.bio}\n` : ''}
-${links.length ? links.join('\n') + '\n' : ''}
-## Tutorials (${tuts.length})
+    if (cm.news?.length) {
+      const items = cm.news
+        .map((n: any) => `- [${String(n.title).replace(/[\[\]]/g, '')}](${n.link})${n.date ? ` (${n.date})` : ''}`)
+        .join('\n')
+      parts.push(`### News\n\n${items}`)
+    }
 
-${tutList}
-`
+    // External links (upstream sidebar, rendered inline here).
+    const ext: string[] = []
+    const story = storyByUser.get(id.toLowerCase())
+    if (story) {
+      ext.push(
+        `- [Training Philosophy](/training-material/topics/teaching/tutorials/experiences/tutorial.html#${esc(story.username)})`,
+      )
+    }
+    if ((c as any).ror) ext.push(`- ROR: [${esc((c as any).ror)}](https://ror.org/${esc((c as any).ror)})`)
+    if ((c as any).github !== false)
+      ext.push(`- GitHub: [${esc(id)}](https://github.com/${id})`)
+    if (c.url) ext.push(`- Website: [${esc(c.url)}](${c.url})`)
+    if (c.email) ext.push(`- [${esc(c.email)}](mailto:${esc(c.email)})`)
+    if ((c as any).matrix) ext.push(`- Matrix: [${esc((c as any).matrix)}](https://matrix.to/#/@${esc((c as any).matrix)})`)
+    if ((c as any).fediverse) ext.push(`- Fediverse: [${esc((c as any).fediverse)}](${esc((c as any).fediverse)})`)
+    if ((c as any).bluesky) ext.push(`- BlueSky: [${esc((c as any).bluesky)}](https://bsky.app/profile/${esc((c as any).bluesky)})`)
+    if ((c as any).twitter) ext.push(`- Twitter: [${esc((c as any).twitter)}](https://twitter.com/${esc((c as any).twitter)})`)
+    if ((c as any).linkedin) ext.push(`- LinkedIn: [${esc((c as any).linkedin)}](https://www.linkedin.com/in/${esc((c as any).linkedin)})`)
+    if (c.orcid) ext.push(`- ORCID: [${esc(c.orcid)}](https://orcid.org/${esc(c.orcid)})`)
+    if ((c as any).elixirNode)
+      ext.push(`- ![ELIXIR node](/training-material/assets/images/elixir/elixir-${esc((c as any).elixirNode)}.svg)`)
+    if (ext.length) parts.push(`## External Links\n\n${ext.join('\n')}`)
+
+    const md = `---\ntitle: ${JSON.stringify(`GTN Contributor: ${c.name}`)}\ndescription: ${JSON.stringify(`Contributor page for ${c.name}`)}\n---\n\n${parts.join('\n\n')}\n`
     const dir = path.join(base, id)
     fs.mkdirSync(dir, { recursive: true })
     const target = path.join(dir, 'index.md')
@@ -509,6 +608,153 @@ function plainifySlidesBody(text: string, relSlash: string): string {
   return parts.join('\n')
 }
 
+/** Generate hall-of-fame/<id>/index.md pages for organisations and
+ *  grants, mirroring author-page.rb (Gtn::Contributors.list merges
+ *  contributors+grants+organisations, rejecting gtn-halloffame "no")
+ *  rendered by _layouts/contributor_index.html with the org/grant
+ *  entity: bio, Members/Former Members (persons' affiliations
+ *  inverted in the scan), Contributions (funding pushes), card,
+ *  GitHub activity, News, External Links. fm carries
+ *  contributor/contributor_kind keys (upstream layout is
+ *  contributor_index for persons and orgs alike; person pages keep
+ *  their existing fm shape). */
+function generateFunderPages(root: string, data: ReturnType<typeof scanSite>) {
+  const base = path.join(root, 'hall-of-fame')
+  const ICONS: Record<string, string> = {
+    authorship: '✍️', editing: '📝', reviewing: '🧐', translation: '🌐',
+    infrastructure: '🖥', testing: '⚙️', ux: '✨', funding: '💵', data: '🖥',
+    maintainer: '⚒', captioner: '💬', speaker: '🗣', organisers: '🎪', instructors: '🧑‍🏫',
+  }
+  const fundingUrl = (f: any): string => {
+    if (!f.fundingId) return ''
+    switch (f.fundingDatabase) {
+      case 'cordis': return `https://cordis.europa.eu/project/id/${f.fundingId}`
+      case 'erasmusplus': return `https://erasmus-plus.ec.europa.eu/projects/search/details/${f.fundingId}`
+      case 'ukri': return `https://gtr.ukri.org/projects?ref=${f.fundingId}`
+      case 'highergov': return `https://www.highergov.com/contract/${f.fundingId}/`
+      case 'dfg': return `https://gepris-extern.dfg.de/gepris/projekt/${f.fundingId}?language=en`
+      case 'anr': return `https://anr.fr/${f.fundingId}`
+      default: return String(f.fundingId)
+    }
+  }
+  for (const f of data.funders || []) {
+    if (!(f as any).hasPage) continue
+    const fullName = (f as any).fullName || f.name
+    const cm: any = (data.contributorMaterials as any)[f.id] || {
+      tutorials: [], slides: [], pathways: [], faqs: [], events: [], videos: [], news: [],
+      editors: [], counts: { tutorials: 0, slides: 0, pathways: 0, faqs: 0, events: 0, videos: 0, news: 0, editors: 0 },
+    }
+    const counts = cm.counts
+    const parts: string[] = [`# ${esc(fullName)}`]
+    const avatar = String(f.avatar || '').replace('?s=170', '?s=200')
+    if (avatar) parts.push(`<img src="${avatar}" alt="${esc(fullName)} avatar" width="200" />`)
+    if ((f as any).bio) parts.push(String((f as any).bio))
+    const memberList = (ids: string[] | undefined, heading: string, blurb: string) => {
+      if (!ids?.length) return
+      const items = ids
+        .map((mid) => {
+          const p: any = (data.contributors as any)[mid]
+          const label = esc(p?.name || mid)
+          return p?.hasPage
+            ? `- [${label}](/training-material/hall-of-fame/${mid}/)`
+            : `- ${label}`
+        })
+        .join('\n')
+      parts.push(`## ${heading}\n\n${blurb}\n\n${items}`)
+    }
+    memberList(
+      (f as any).members,
+      'Members',
+      'These GTN contributors have noted that they are affiliated in some way with this organisation. This list is non-exhaustive, and randomly ordered.',
+    )
+    memberList(
+      (f as any).formerMembers,
+      'Former Members',
+      'These individuals have noted that they previously were affiliated in some way with this organisation. This list is non-exhaustive.',
+    )
+    parts.push(
+      `## Contributions\n\nThe following list includes only slides and tutorials where the individual or organisation has been added to the contributor list. This may not include the sum total of their contributions to the training materials (e.g. GTN css or design, tutorial datasets, workflow development, etc.) unless described by a news post.`,
+    )
+    const section = (heading: string, count: number, items: any[], withTopic: boolean) => {
+      if (!items.length || !count) return
+      const list = items
+        .map((t: any) => {
+          const prefix =
+            withTopic && t.topic
+              ? `[${String((data.topics as any)[t.topic]?.title || t.topic).replace(/[\[\]]/g, '')}](/training-material/topics/${t.topic}/) / `
+              : ''
+          const icons = (t.activities || []).map((a: string) => ICONS[a] || esc(a)).join(' ')
+          return `- ${prefix}[${String(t.title).replace(/[\[\]]/g, '')}](${t.link})${icons ? ` ${icons}` : ''}`
+        })
+        .join('\n')
+      parts.push(`### ${heading}\n\n${list}`)
+    }
+    section(`${counts.tutorials} Tutorial${counts.tutorials === 1 ? '' : 's'}`, counts.tutorials, cm.tutorials, true)
+    section(`${counts.slides} Slide${counts.slides === 1 ? '' : 's'}`, counts.slides, cm.slides, true)
+    section(`${counts.pathways} Learning Pathway${counts.pathways === 1 ? '' : 's'}`, counts.pathways, cm.pathways, false)
+    section(`${counts.faqs} FAQ${counts.faqs === 1 ? '' : 's'}`, counts.faqs, cm.faqs, true)
+    section(`${counts.videos} Video Recording${counts.videos === 1 ? '' : 's'}`, counts.videos, cm.videos, true)
+    section(`${counts.events} Event${counts.events === 1 ? '' : 's'}`, counts.events, cm.events, false)
+    const countLabels: [number, string][] = [
+      [counts.tutorials, 'Tutorials'], [counts.slides, 'Slides'],
+      [counts.pathways, 'Learning pathways'], [counts.faqs, 'FAQs'],
+      [counts.videos, 'Video recordings'], [counts.events, 'Events'], [counts.news, 'News'],
+    ]
+    const cardCounts = countLabels
+      .filter(([n]) => n > 0)
+      .sort((a, b) => b[0] - a[0])
+      .map(([n, label]) => `${n} ${label}`)
+    parts.push(
+      `### Your Contributor Card\n\n${esc((f as any).shortName || f.name)}\n\n${cardCounts.join(' · ')}\n\nGTN contributor since ${(f as any).joined || ''}`,
+    )
+    if ((f as any).github !== false) {
+      const gh: any = ((data as any).githubByAuthor || {})[f.id]
+      const prLi = (p: any) =>
+        `- [${String(p.title).replace(/[\[\]]/g, '')}](${p.url})${p.labels?.length ? ` (${p.labels.slice(0, 5).join(', ')})` : ''}`
+      const ghParts = [
+        `### GitHub Activity\n\n[Issues Reported](https://github.com/galaxyproject/training-material/issues?q=+is%3Aissue+author%3A${f.id})`,
+      ]
+      if (gh?.prsCount > 0) {
+        ghParts.push(
+          `#### ${gh.prsCount} Merged Pull Requests\n\nSee all of the [Pull Requests](https://github.com/galaxyproject/training-material/pulls?q=is%3Apr+author%3A${f.id}) and [Commits](https://github.com/galaxyproject/training-material/commits?author=${f.id}) by ${esc(fullName)}.\n\n${(gh.prsRecent || []).map(prLi).join('\n')}`,
+        )
+      }
+      if (gh?.reviewsCount > 0) {
+        ghParts.push(
+          `#### Reviewed ${gh.reviewsCount} PRs\n\nWe love our community reviewing each other's work!\n\n${(gh.reviewsRecent || []).map(prLi).join('\n')}`,
+        )
+      }
+      parts.push(ghParts.join('\n\n'))
+    }
+    if (cm.news?.length) {
+      const items = cm.news
+        .map((n: any) => `- [${String(n.title).replace(/[\[\]]/g, '')}](${n.link})${n.date ? ` (${n.date})` : ''}`)
+        .join('\n')
+      parts.push(`### News\n\n${items}`)
+    }
+    const ext: string[] = []
+    if ((f as any).ror) ext.push(`- ROR: [${esc((f as any).ror)}](https://ror.org/${esc((f as any).ror)})`)
+    if ((f as any).github !== false) ext.push(`- GitHub: [${esc(f.id)}](https://github.com/${f.id})`)
+    if (f.url) ext.push(`- Website: [${esc(f.url)}](${f.url})`)
+    if ((f as any).fundingId) {
+      const fu = fundingUrl(f)
+      const display = esc((f as any).fundingIdDisplay || (f as any).fundingId)
+      ext.push(
+        `- Funding information${(f as any).funderName ? ` — Funding body: ${esc((f as any).funderName)}` : ''} — Grant ID: ${fu && fu !== display ? `[${display}](${fu})` : display}`,
+      )
+    }
+    if ((f as any).email) ext.push(`- [${esc((f as any).email)}](mailto:${esc((f as any).email)})`)
+    if (ext.length) parts.push(`## External Links\n\n${ext.join('\n')}`)
+    const md = `---\ntitle: ${JSON.stringify(`GTN Contributor: ${fullName}`)}\ndescription: ${JSON.stringify(`Contributor page for ${fullName}`)}\ncontributor: ${JSON.stringify(f.id)}\ncontributor_kind: ${JSON.stringify(f.kind)}\n---\n\n${parts.join('\n\n')}\n`
+    const dir = path.join(base, f.id)
+    fs.mkdirSync(dir, { recursive: true })
+    const target = path.join(dir, 'index.md')
+    let existing = ''
+    try { existing = fs.readFileSync(target, 'utf8') } catch {}
+    if (existing !== md) fs.writeFileSync(target, md)
+  }
+}
+
 /** Generate readable plain-text pages (slides-plain*.md, gitignored)
  *  next to every authored slides*.html remark deck, mirroring the old
  *  Jekyll slides-plain layout. */
@@ -766,6 +1012,16 @@ export function generateData(root: string) {
       email: c.email,
       hasPage: c.hasPage,
       github: c.github,
+      affiliations: c.affiliations,
+      formerAffiliations: c.formerAffiliations,
+      matrix: c.matrix,
+      twitter: c.twitter,
+      linkedin: c.linkedin,
+      fediverse: c.fediverse,
+      bluesky: c.bluesky,
+      ror: c.ror,
+      elixirNode: c.elixirNode,
+      inMemoriam: c.inMemoriam,
       avatarUrl: c.avatarUrl,
       bio: c.bio,
       joined: c.joined,
@@ -782,6 +1038,10 @@ export function generateData(root: string) {
     avatar: f.avatar,
     statement: f.statement,
     kind: f.kind,
+    hasPage: (f as any).hasPage,
+    fullName: (f as any).fullName,
+    joined: (f as any).joined,
+    github: (f as any).github,
   }))
   const mapEvent = (e: any) => ({
     title: e.title,
@@ -802,6 +1062,7 @@ export function generateData(root: string) {
     tutorialsByTopic,
     contributors,
     byContributor: data.byContributor,
+    philosophyStories: data.philosophyStories,
     news: data.news,
     newsAll: data.newsAll,
     events: data.events.map(mapEvent),
@@ -854,6 +1115,7 @@ export function generateData(root: string) {
   })
   fs.writeFileSync(path.join(outDir, 'gtn-data.json'), json)
   generateContributorPages(root, data)
+  generateFunderPages(root, data)
   generateTagPages(root, data)
   generateSlidesPlain(root, data)
   generateSlideCss(root)

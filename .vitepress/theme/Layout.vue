@@ -17,13 +17,23 @@ import PathwayHeader from './components/PathwayHeader.vue'
 import PathwaySections from './components/PathwaySections.vue'
 import NewsPostHeader from './components/NewsPostHeader.vue'
 import NewsRecent from './components/NewsRecent.vue'
+import ExperiencesStories from './components/ExperiencesStories.vue'
 import RichFooter from './components/RichFooter.vue'
 
 const { Layout } = DefaultTheme
 const { frontmatter, page } = useData()
 
 const gl = computed(() => String((frontmatter.value as any).gtn_layout || (frontmatter.value as any).layout || ''))
-const isTutorial = computed(() => gl.value === 'tutorial_hands_on' || gl.value === 'tutorial')
+// testing_tutorial extends tutorial_hands_on upstream
+// (_layouts/testing_tutorial.html), so testpages get the same chrome.
+const isTutorial = computed(
+  () => gl.value === 'tutorial_hands_on' || gl.value === 'tutorial' || gl.value === 'testing_tutorial',
+)
+// Experiences listing tutorial: authored body gathers
+// training_philosophy stories (see ExperiencesStories.vue).
+const isExperiences = computed(
+  () => page.value.relativePath.replace(/\\/g, '/') === 'topics/teaching/tutorials/experiences/tutorial.md',
+)
 const isHallOfFame = computed(() => gl.value === 'hall-of-fame')
 const isEvent = computed(() => gl.value.startsWith('event'))
 const isFaq = computed(() => gl.value === 'faq' || gl.value === 'faq-page')
@@ -151,7 +161,15 @@ function maybePlausible404() {
   }
 }
 
+function syncEmbedClass() {
+  if (typeof document === 'undefined') return
+  // Hook for the embed chrome spec (style.css owner): topic-embed
+  // pages were bare documents upstream (_layouts/embed.html).
+  document.documentElement.classList.toggle('gtn-embed-doc', isTopicEmbed.value)
+}
+
 onMounted(() => {
+  syncEmbedClass()
   loadAnalytics()
   nextTick(() => {
     loadPageScripts()
@@ -162,6 +180,7 @@ onMounted(() => {
 watch(
   () => page.value.relativePath,
   () => {
+    syncEmbedClass()
     injectedDup.value = { community: false, maintainer: false }
     nextTick(() => {
       loadPageScripts()
@@ -173,7 +192,7 @@ watch(
 </script>
 
 <template>
-  <Layout>
+  <Layout :class="{ 'gtn-embed-page': isTopicEmbed }">
     <template v-if="isTutorial" #doc-before>
       <TutorialHeader />
     </template>
@@ -196,13 +215,14 @@ watch(
       <TopicMaintainer :topic-name="topicPageName" />
     </template>
     <template v-if="isTopicEmbed" #doc-before>
-      <TopicLanding :topic-name="topicPageName" />
+      <TopicLanding :topic-name="topicPageName" embed />
     </template>
     <template v-if="isHallOfFame" #doc-before>
       <ContributorGrid />
     </template>
 
     <template v-if="isTutorial" #doc-after>
+      <ExperiencesStories v-if="isExperiences" variant="layout" />
       <TutorialFooter />
     </template>
     <template v-else-if="isPathway" #doc-after>

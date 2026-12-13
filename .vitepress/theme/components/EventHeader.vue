@@ -11,15 +11,20 @@ const fm = computed(() => frontmatter.value as Record<string, any>)
 import { fmtDate as fmt, fmtRange, fmHtml, hallOfFameLink, resolveRequirements } from '../utils'
 const range = computed(() => fmtRange(fm.value.date_start ? String(fm.value.date_start).slice(0, 10) : '', fm.value.date_end ? String(fm.value.date_end).slice(0, 10) : undefined))
 const modeLabel = computed(() => {
+  // _layouts/event.html: online -> Virtual, onsite -> In-person,
+  // anything else (incl. unset mode, most external events) -> Hybrid.
   const m = String(fm.value.mode || '')
-  const base = m === 'online' ? 'Virtual course' : m === 'onsite' ? 'In-person course' : m ? 'Hybrid course' : ''
-  return fm.value.async ? `Asynchronous${base ? ', ' + base.toLowerCase() : ''}` : base
+  const base = m === 'online' ? 'Virtual course' : m === 'onsite' ? 'In-person course' : 'Hybrid course'
+  return fm.value.async ? `Asynchronous, ${base.toLowerCase()}` : base
 })
 const locationLabel = computed(() => {
+  // format_location_simple order: name, address, city, region,
+  // country, postcode (city/country were being dropped, e.g.
+  // "University Freiburg" instead of "University Freiburg, Freiburg, Germany").
   const loc = fm.value.location
   if (!loc) return ''
   if (typeof loc === 'string') return loc
-  return [loc.name, loc.address].filter(Boolean).join(', ')
+  return [loc.name, loc.address, loc.city, loc.region, loc.country, loc.postcode].filter(Boolean).join(', ')
 })
 const eventUrl = computed(
   () =>
@@ -68,13 +73,14 @@ const funding = computed(() => {
       const hit =
         gtn.funders.find((f: any) => f.id === s) ||
         Object.values(gtn.contributors).find((c: any) => c.id.toLowerCase() === s.toLowerCase())
-      return hit ? { id: s, name: (hit as any).name || s, avatar: (hit as any).avatar || (hit as any).avatarUrl, url: (hit as any).url } : { id: s, name: s }
+      return hit ? { id: s, name: (hit as any).name || s, avatar: (hit as any).avatar || (hit as any).avatarUrl, url: (hit as any).hasPage ? `/training-material/hall-of-fame/${(hit as any).id || s}/` : (hit as any).url } : { id: s, name: s }
     })
     .filter(Boolean)
 })
 const coverSrc = computed(() => {
   const c = fm.value['cover-image'] || fm.value.cover
-  if (!c) return ''
+  // _layouts/event.html sidebar default event logo.
+  if (!c) return '/training-material/assets/images/GTN-event-logo.png'
   const s = String(c)
   return /^https?:\/\//.test(s) ? s : '/training-material/' + s.replace(/^\//, '')
 })
@@ -205,3 +211,13 @@ const hasMeta = computed(
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Constrain covers (incl. the default event logo) — the global
+   stylesheet leaves .gtn-event-cover at natural size in this
+   single-column header, unlike the old sidebar .event-image. */
+.gtn-event-cover {
+  width: min(320px, 100%);
+  height: auto;
+}
+</style>

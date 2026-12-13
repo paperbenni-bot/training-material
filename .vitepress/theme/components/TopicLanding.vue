@@ -7,7 +7,7 @@ import PathwayCard from './PathwayCard.vue'
 import ContributorChip from './ContributorChip.vue'
 import { resolveRequirements, hallOfFameLink, isDeckLink } from '../utils'
 
-const props = defineProps<{ topicName: string }>()
+const props = defineProps<{ topicName: string; embed?: boolean }>()
 
 const { frontmatter } = useData()
 const topic = computed(() => gtn.topics[props.topicName])
@@ -65,6 +65,18 @@ const requirements = computed(() =>
   resolveRequirements(topic.value?.requirements, gtn).filter((r) => r.label?.trim()),
 )
 
+// Embed flat-group heading: upstream list_materials_structured titles
+// the flat/tag group by the owning topic (tags/gtn ->
+// "FAIR Data, Workflows, and Research"; tags/introduction -> the
+// introduction topic title), else the listing topic title.
+const embedFlatTitle = computed(() => {
+  const flat = groups.value.find((g) => g.id === '_other')
+  const first: any = flat?.items?.[0]
+  const owner: any = first?.topic ? (gtn.topics as any)[first.topic] : undefined
+  if (owner?.title) return owner.title
+  return topic.value?.title || props.topicName
+})
+
 const pathways = computed(() =>
   gtn.pathways.filter((p: any) => (p.topics || []).includes(props.topicName)),
 )
@@ -121,7 +133,7 @@ const funders = computed(() => {
         gtn.funders.find((f: any) => f.id === id) ||
         Object.values(gtn.contributors).find((c: any) => c.id.toLowerCase() === id.toLowerCase())
       return hit
-        ? { id, name: (hit as any).name || id, avatar: (hit as any).avatar || (hit as any).avatarUrl, statement: (hit as any).statement }
+        ? { id, name: (hit as any).name || id, avatar: (hit as any).avatar || (hit as any).avatarUrl, statement: (hit as any).statement, url: (hit as any).hasPage ? `/training-material/hall-of-fame/${(hit as any).id || id}/` : (hit as any).url }
         : { id, name: id }
     })
     .filter(Boolean)
@@ -139,7 +151,84 @@ const isDev = import.meta.env.DEV
 </script>
 
 <template>
-  <div v-if="topic" class="gtn-topic">
+  <!-- Embed variant (_layouts/topic-embed.html + embed.html parent):
+       bare subtopic-grouped material tables only — no title/summary,
+       CTAs, pathways, FAQs, board, contributors or references. The
+       surrounding site chrome is handled at Layout level (see the
+       gtn-embed-page hook reported for style.css/config owners). -->
+  <div v-if="embed && topic" class="gtn-topic gtn-topic-embed vp-doc">
+    <section class="tutorials-list" :class="topicName">
+      <template v-for="g in groups" :key="g.id">
+        <h3 v-if="g.id !== '_other'" :id="`st-${slugify(g.title)}`">{{ g.title }}</h3>
+        <h3 v-else-if="!topic.subtopics?.length" :id="`st-${slugify(embedFlatTitle)}`">{{ embedFlatTitle }}</h3>
+        <p v-if="g.id !== '_other' && g.description">{{ g.description }}</p>
+        <div class="gtn-tut-table-wrap">
+          <table class="gtn-tut-table">
+            <thead>
+              <tr>
+                <th>Lesson</th>
+                <th title="Lecture for this training">Slides</th>
+                <th title="Practical tutorial">Hands-on</th>
+                <th title="Recordings of instructors teaching this tutorial">Recordings</th>
+                <th v-if="topic.type === 'use'" title="Datasets used in this tutorial, available from Zenodo">Input dataset</th>
+                <th v-if="topic.type === 'use'" title="Galaxy workflows used in this tutorial">Workflows</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="t in g.items" :key="t.slug">
+                <td>
+                  <a :href="t.absLink || '/training-material' + t.link" :target="isDeckLink(t.absLink || t.link) ? '_blank' : undefined">{{ t.title }}</a>
+                </td>
+                <td>
+                  <a v-if="t.slides && t.slidesLink" class="gtn-icon-btn" :href="t.slidesLink" target="_blank" title="Slides" aria-label="Slides">
+                    <i class="fa-solid fa-person-chalkboard" aria-hidden="true"></i>
+                  </a>
+                  <span v-else class="gtn-table-dash">—</span>
+                </td>
+                <td>
+                  <a v-if="t.handsOn !== false" class="gtn-icon-btn" :href="t.absLink || '/training-material' + t.link" title="Hands-on tutorial" aria-label="Hands-on tutorial">
+                    <i class="fa-solid fa-pencil-alt" aria-hidden="true"></i>
+                  </a>
+                  <span v-else class="gtn-table-dash">—</span>
+                </td>
+                <td>
+                  <a v-if="t.recordings" class="gtn-icon-btn" :href="t.recordingsLink || (t.absLink || '/training-material' + t.link).replace(/\/tutorial\.html$/, '/recordings/')" target="_blank" rel="noopener" title="Recordings" aria-label="Recordings">
+                    <i class="fa-solid fa-video" aria-hidden="true"></i>
+                  </a>
+                  <span v-else class="gtn-table-dash">—</span>
+                </td>
+                <td v-if="topic.type === 'use'">
+                  <a v-if="t.zenodo" class="gtn-icon-btn" :href="t.zenodo" title="Input dataset (Zenodo)" aria-label="Input dataset">
+                    <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
+                  </a>
+                  <span v-else class="gtn-table-dash">—</span>
+                </td>
+                <td v-if="topic.type === 'use'">
+                  <template v-if="t.workflows?.length">
+                    <a
+                      v-for="(w, wi) in t.workflows"
+                      :key="w"
+                      class="gtn-icon-btn"
+                      :href="t.workflowLinks?.[wi] || `/training-material/topics/${t.topic}/tutorials/${t.slug}/workflows/${w}`"
+                      target="_blank"
+                      rel="noopener"
+                      download
+                      :title="w"
+                      aria-label="Workflow file"
+                    >
+                      <i class="fa-solid fa-share-nodes" aria-hidden="true"></i>
+                    </a>
+                  </template>
+                  <span v-else class="gtn-table-dash">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </section>
+  </div>
+  <div v-else-if="!embed && topic" class="gtn-topic vp-doc">
     <h1>
       {{ topic.title }}
       <span v-if="isDraft" class="gtn-draft-badge" title="This topic is a work in progress">Work in progress</span>
@@ -352,7 +441,7 @@ const isDev = import.meta.env.DEV
       </ul>
     </template>
   </div>
-  <div v-else class="gtn-topic">
+  <div v-else class="gtn-topic vp-doc">
     <h1>{{ topicName }}</h1>
     <p>Topic metadata not found in this checkout.</p>
   </div>

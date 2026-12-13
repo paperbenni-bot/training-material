@@ -25,7 +25,7 @@ const funders = computed(() => {
           (c: any) => String(c?.id || '').toLowerCase() === s.toLowerCase(),
         )
       return hit
-        ? { id: s, name: (hit as any).name || s, avatar: (hit as any).avatar || (hit as any).avatarUrl, statement: (hit as any).statement, url: (hit as any).url }
+        ? { id: s, name: (hit as any).name || s, avatar: (hit as any).avatar || (hit as any).avatarUrl, statement: (hit as any).statement, url: (hit as any).hasPage ? `/training-material/hall-of-fame/${(hit as any).id || s}/` : (hit as any).url }
         : { id: s, name: s }
     })
     .filter(Boolean)

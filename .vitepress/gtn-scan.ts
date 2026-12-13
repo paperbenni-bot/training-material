@@ -125,10 +125,36 @@ export interface EventItem {
 
 export interface Funder {
   id: string
+  /** Display name used by cards/badges (short_name preferred). */
   name: string
+  fullName?: string
+  shortName?: string
   url?: string
   avatar: string
   statement?: string
+  /** Raw funding_statement markdown (org/grant hall pages). */
+  fundingStatement?: string
+  bio?: string
+  joined?: string
+  github: boolean
+  ror?: string
+  email?: string
+  funderName?: string
+  fundingId?: string
+  fundingIdDisplay?: string
+  fundingDatabase?: string
+  startDate?: string
+  endDate?: string
+  /** False when `gtn-halloffame: "no"` (upstream generates no
+   *  hall-of-fame page for the entity). */
+  halloffame: boolean
+  /** True when a hall-of-fame/<id>/ page is generated for this
+   *  entity (path-safe id + halloffame), mirroring author-page.rb. */
+  hasPage: boolean
+  /** Contributor ids noting this org/grant as an affiliation
+   *  (derived like _plugins/gtn.rb: persons' affiliations inverted). */
+  members?: string[]
+  formerMembers?: string[]
   /** Which source file the entry came from: GRANTS.yaml vs
    *  ORGANISATIONS.yaml (previously merged without a distinction). */
   kind: 'grant' | 'organisation'
@@ -158,12 +184,72 @@ export interface EventSummaryLite {
   dateStart: string
 }
 
+export interface ContributorMaterial {
+  title: string
+  link: string
+  /** Owning topic id when the material lives under a topic (tutorial /
+   *  slides / video / topic-FAQ rows show "Topic / Title" upstream). */
+  topic?: string
+  /** Contribution activities for this contributor on this material
+   *  (authorship, editing, reviewing, …), in encounter order. */
+  activities: string[]
+  date?: string
+}
+
+export interface ContributorMaterials {
+  tutorials: ContributorMaterial[]
+  slides: ContributorMaterial[]
+  pathways: ContributorMaterial[]
+  faqs: ContributorMaterial[]
+  events: ContributorMaterial[]
+  videos: ContributorMaterial[]
+  news: ContributorMaterial[]
+  editors: { title: string; link: string; layout: string }[]
+  /** Raw pusher counts mirroring _plugins/author-page.rb: every
+   *  contribution-type occurrence counts, so headings (e.g.
+   *  "307 Tutorials") match upstream even though lists are grouped. */
+  counts: {
+    tutorials: number
+    slides: number
+    pathways: number
+    faqs: number
+    events: number
+    videos: number
+    news: number
+    editors: number
+  }
+}
+
+export interface PhilosophyStory {
+  username: string
+  link: string
+  /** Story body rendered to HTML (paragraphs/lists/inline md). */
+  html: string
+}
+
+export interface GithubActivityLite {
+  prsCount: number
+  reviewsCount: number
+  prsRecent: { title: string; url: string; author: string; labels: string[] }[]
+  reviewsRecent: { title: string; url: string; author: string; labels: string[] }[]
+}
+
 export interface ContributorMeta {
   id: string
   name: string
   orcid?: string
   url?: string
   email?: string
+  affiliations?: string[]
+  formerAffiliations?: string[]
+  matrix?: string
+  twitter?: string
+  linkedin?: string
+  fediverse?: string
+  bluesky?: string
+  ror?: string
+  elixirNode?: string
+  inMemoriam?: string
   /** True when generate-data.ts generates a hall-of-fame/<id>/ page for
    *  this contributor (it does for every contributor with a
    *  path-safe id). Note ContributorGrid/Chip additionally gate their
@@ -185,6 +271,16 @@ export interface GtnData {
   tutorialTitles: Record<string, string>
   contributors: Record<string, ContributorMeta>
   byContributor: Record<string, { title: string; link: string; topic: string }[]>
+  /** Full per-contributor material lists (all contribution roles,
+   *  grouped by material) mirroring _plugins/author-page.rb +
+   *  _layouts/contributor_index.html sections. */
+  contributorMaterials: Record<string, ContributorMaterials>
+  /** Teaching-philosophy stories (layout training_philosophy under
+   *  topics/teaching/tutorials/experiences/), filename order. */
+  philosophyStories: PhilosophyStory[]
+  /** Recent merged PRs / reviews per GitHub login (canonicalised to
+   *  contributor ids when known), from metadata/github.yml. */
+  githubByAuthor: Record<string, GithubActivityLite>
   icons: Record<string, string>
   bib: Record<string, { title?: string; author?: string; year?: string; doi?: string; url?: string }>
   boxLabels: Record<string, string>
@@ -209,7 +305,7 @@ export interface GtnData {
     topics?: string[]
   }[]
   tagColors: Record<string, string>
-  gitDates: Record<string, { pub: string; mod: string }>
+  gitDates: Record<string, GitDateRec>
   /** Per-tutorial star ratings ingested from metadata/feedback2.yaml when
    *  that file has been generated into the tree (see loadRatingsByPath);
    *  keyed by repo-relative tutorial/slides path. Empty when absent. */
@@ -261,43 +357,67 @@ export function colourTagHex(tag: string): string {
  * a rename carries the original pub date to the new path), restricted
  * to *.md/*.html so rename detection stays cheap on the full history.
  *
- * A shallow clone has no trustworthy root, so it yields no dates at
- * all ({}), matching the old guard's intent; any git failure likewise
- * degrades to {}. Also returns the earliest commit date seen in the
- * same pass (site-age fallback for totals.years).
+ * Full checkouts (sparse included) use the live log. Shallow clones
+ * fall back to the committed caches, overlaid with whatever the
+ * shallow live window can prove (see gitHistory), since a cache
+ * snapshot predates HEAD and would otherwise misdate recent files.
+ * Also returns the earliest commit date seen (site-age fallback).
  */
 type GitEv = { date: string; status: string; p1: string; p2?: string }
 
-function replayGitEvents(
-  events: GitEv[],
-): Record<string, { pub: string; mod: string }> {
+/** Date-only pub/mod (existing consumers) plus full-datetime
+ *  pubDt/modDt (`YYYY-MM-DD HH:MM:SS +0000`, the upstream Jekyll
+ *  LD/API/DC format) for consumers that need datetimes. Additive:
+ *  date-only readers are unaffected. */
+export interface GitDateRec {
+  pub: string
+  mod: string
+  pubDt: string
+  modDt: string
+}
+
+const rec = (dt: string): GitDateRec => ({ pub: dt.slice(0, 10), mod: dt.slice(0, 10), pubDt: dt, modDt: dt })
+
+function replayGitEvents(events: GitEv[]): { lin: Record<string, GitDateRec>; pubExact: Set<string> } {
   const isDoc = (pp: string) => /\.(md|html)$/i.test(pp)
-  const lin: Record<string, { pub: string; mod: string }> = {}
+  const lin: Record<string, GitDateRec> = {}
+  // Paths whose pub comes from a real add/rename-copy event in this
+  // event window (vs. a modify-first sighting at a shallow boundary,
+  // where pub is clamped to the boundary commit and untrustworthy).
+  const pubExact = new Set<string>()
   // Events arrive newest-first; replay oldest-first so renames move
   // the accumulated lineage (pub of the original add) to the new path.
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]
     if (ev.status === 'A') {
-      if (isDoc(ev.p1)) lin[ev.p1] = { pub: ev.date, mod: ev.date }
+      if (isDoc(ev.p1)) { lin[ev.p1] = rec(ev.date); pubExact.add(ev.p1) }
     } else if (ev.status === 'M' || ev.status === 'T') {
       if (isDoc(ev.p1)) {
-        if (lin[ev.p1]) lin[ev.p1].mod = ev.date
-        else lin[ev.p1] = { pub: ev.date, mod: ev.date }
+        if (lin[ev.p1]) { lin[ev.p1].mod = ev.date.slice(0, 10); lin[ev.p1].modDt = ev.date }
+        else lin[ev.p1] = rec(ev.date)
       }
     } else if (ev.status === 'R' && ev.p2) {
       const src = lin[ev.p1]
+      const srcExact = pubExact.has(ev.p1)
       delete lin[ev.p1]
+      pubExact.delete(ev.p1)
       if (isDoc(ev.p2)) {
-        const pub = src ? (lin[ev.p2] && lin[ev.p2].pub < src.pub ? lin[ev.p2].pub : src.pub) : ev.date
-        lin[ev.p2] = { pub, mod: ev.date }
+        const pubDt = src ? (lin[ev.p2] && lin[ev.p2].pubDt < src.pubDt ? lin[ev.p2].pubDt : src.pubDt) : ev.date
+        lin[ev.p2] = { pub: pubDt.slice(0, 10), mod: ev.date.slice(0, 10), pubDt, modDt: ev.date }
+        if (srcExact || (src && pubExact.has(ev.p2))) pubExact.add(ev.p2)
       }
     } else if (ev.status === 'C' && ev.p2) {
-      if (isDoc(ev.p2)) lin[ev.p2] = { pub: lin[ev.p1]?.pub ?? ev.date, mod: ev.date }
+      if (isDoc(ev.p2)) {
+        const pubDt = lin[ev.p1]?.pubDt ?? ev.date
+        lin[ev.p2] = { pub: pubDt.slice(0, 10), mod: ev.date.slice(0, 10), pubDt, modDt: ev.date }
+        if (pubExact.has(ev.p1)) pubExact.add(ev.p2)
+      }
     } else if (ev.status === 'D') {
       delete lin[ev.p1]
+      pubExact.delete(ev.p1)
     }
   }
-  return lin
+  return { lin, pubExact }
 }
 
 /** Events from a committed Jekyll git cache (metadata/git-pub-*.txt /
@@ -307,28 +427,51 @@ function replayGitEvents(
 function cacheGitEvents(
   root: string,
   kind: 'git-pub' | 'git-mod',
-): { events: GitEv[]; earliest: string | null } | null {
+): { events: GitEv[]; earliest: string | null; genTs: number } | null {
   try {
     const dir = path.join(root, 'metadata')
-    const files = fs
-      .readdirSync(dir)
-      .filter((n) => n.startsWith(kind + '-') && n.endsWith('.txt'))
-    let best: { ts: number; file: string } | null = null
+    // Sparse checkouts may not include metadata/ on disk; fall back
+    // to reading the committed cache from the object store.
+    const readCache = (name: string): string => {
+      const p = path.join(dir, name)
+      if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8')
+      return execFileSync('git', ['show', `HEAD:metadata/${name}`], {
+        cwd: root, timeout: 60000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+      }).toString()
+    }
+    let files: string[] = []
+    try {
+      files = fs.readdirSync(dir).filter((n) => n.startsWith(kind + '-') && n.endsWith('.txt'))
+    } catch {}
+    if (!files.length) {
+      try {
+        files = execFileSync('git', ['ls-tree', '--name-only', 'HEAD', 'metadata/'], {
+          cwd: root, timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'],
+        })
+          .toString()
+          .split('\n')
+          .map((l) => path.basename(l.trim()))
+          .filter((n) => n.startsWith(kind + '-') && n.endsWith('.txt'))
+      } catch {}
+    }
+    let best: { ts: number; file: string; text?: string } | null = null
     for (const f of files) {
-      const head = fs.readFileSync(path.join(dir, f), 'utf8').split('\n', 4).join('\n')
+      const text = readCache(f)
+      const head = text.split('\n', 4).join('\n')
       const m = head.match(/GTN_GTN:(\d+)/)
       const ts = m ? Number(m[1]) : 0
-      if (!best || ts > best.ts) best = { ts, file: f }
+      if (!best || ts > best.ts) best = { ts, file: f, text }
     }
     if (!best) return null
     const events: GitEv[] = []
     let earliest: string | null = null
     let cur = ''
-    for (const line of fs.readFileSync(path.join(dir, best.file), 'utf8').split('\n')) {
+    for (const line of (best.text || '').split('\n')) {
       const hm = line.match(/^GTN_GTN:(\d+)\s*$/)
       if (hm) {
-        cur = new Date(Number(hm[1]) * 1000).toISOString().slice(0, 10)
-        if (/^\d{4}-\d{2}-\d{2}$/.test(cur) && (!earliest || cur < earliest)) earliest = cur
+        cur = new Date(Number(hm[1]) * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' +0000'
+        const day = cur.slice(0, 10)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day) && (!earliest || day < earliest)) earliest = day
         continue
       }
       if (!cur || !line.includes('\t')) continue
@@ -340,21 +483,77 @@ function cacheGitEvents(
         events.push({ date: cur, status: status[0], p1: parts[1] })
       }
     }
+    return events.length ? { events, earliest, genTs: best.ts } : null
+  } catch {
+    return null
+  }
+}
+
+/** One live `git log` pass (TZ=UTC so %ci renders `+0000`, the
+ *  upstream datetime format). Returns null on any failure. */
+function liveGitEvents(root: string): { events: GitEv[]; earliest: string | null } | null {
+  try {
+    const out = execFileSync(
+      'git',
+      [
+        '-c',
+        'core.quotePath=false',
+        'log',
+        // Unix timestamp (%ct): %ci would keep each commit's recorded
+        // tz offset; upstream format is the instant in UTC (+0000),
+        // rendered from the timestamp in JS below.
+        '--pretty=format:__C__%ct',
+        '--name-status',
+        '-M',
+        '--diff-filter=AMRCD',
+        '--',
+        '*.md',
+        '*.html',
+      ],
+      {
+        cwd: root,
+        timeout: 180000,
+        maxBuffer: 256 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...process.env, TZ: 'UTC' },
+      },
+    ).toString()
+    if (!out) return null
+    const events: GitEv[] = []
+    let cur = ''
+    let earliest: string | null = null
+    for (const line of out.split('\n')) {
+      if (line.startsWith('__C__')) {
+        const ts = Number(line.slice(5).trim())
+        cur = Number.isFinite(ts) && ts > 0 ? new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' +0000' : ''
+        const day = cur.slice(0, 10)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day) && (!earliest || day < earliest)) earliest = day
+      } else if (cur && line.includes('\t')) {
+        const parts = line.split('\t')
+        const status = parts[0] || ''
+        const clean = (s: string) => (s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s)
+        if ((status.startsWith('R') || status.startsWith('C')) && parts.length >= 3) {
+          events.push({ date: cur, status: status[0], p1: clean(parts[1]), p2: clean(parts[2]) })
+        } else if (parts.length >= 2) {
+          events.push({ date: cur, status: status[0], p1: clean(parts[1]) })
+        }
+      }
+    }
     return events.length ? { events, earliest } : null
   } catch {
     return null
   }
 }
 
-function gitHistory(root: string): {
-  dates: Record<string, { pub: string; mod: string }>
+export function gitHistory(root: string): {
+  dates: Record<string, GitDateRec>
   earliest: string | null
 } {
   const empty = { dates: {}, earliest: null as string | null }
   try {
-    let out = ''
+    let isShallow = false
     try {
-      const isShallow =
+      isShallow =
         fs.existsSync(path.join(root, '.git', 'shallow')) ||
         execFileSync('git', ['rev-parse', '--is-shallow-repository'], {
           cwd: root,
@@ -363,66 +562,76 @@ function gitHistory(root: string): {
         })
           .toString()
           .trim() === 'true'
-      if (!isShallow) {
-        out = execFileSync(
-          'git',
-          [
-            '-c',
-            'core.quotePath=false',
-            'log',
-            '--pretty=format:__C__%ci',
-            '--name-status',
-            '-M',
-            '--diff-filter=AMRCD',
-            '--',
-            '*.md',
-            '*.html',
-          ],
-          { cwd: root, timeout: 30000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
-        ).toString()
-      }
     } catch {}
-    if (out) {
-      const events: GitEv[] = []
-      let cur = ''
-      let earliest: string | null = null
-      for (const line of out.split('\n')) {
-        if (line.startsWith('__C__')) {
-          cur = line.slice(5, 15)
-          if (/^\d{4}-\d{2}-\d{2}$/.test(cur) && (!earliest || cur < earliest)) earliest = cur
-        } else if (cur && line.includes('\t')) {
-          const parts = line.split('\t')
-          const status = parts[0] || ''
-          const clean = (s: string) => (s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s)
-          if ((status.startsWith('R') || status.startsWith('C')) && parts.length >= 3) {
-            events.push({ date: cur, status: status[0], p1: clean(parts[1]), p2: clean(parts[2]) })
-          } else if (parts.length >= 2) {
-            events.push({ date: cur, status: status[0], p1: clean(parts[1]) })
-          }
-        }
-      }
-      if (events.length) return { dates: replayGitEvents(events), earliest }
+    // Full (non-shallow, incl. sparse) checkouts: live git log is
+    // authoritative and always fresh. (Sparse ≠ shallow: the object
+    // store still holds full history.)
+    if (!isShallow) {
+      const live = liveGitEvents(root)
+      if (live) return { dates: replayGitEvents(live.events).lin, earliest: live.earliest }
     }
-    // Fallback: committed Jekyll git caches (shallow checkouts).
+    // Fallback: committed Jekyll git caches (shallow checkouts, or a
+    // failed live pass). A cache is a snapshot as of its generation
+    // commit (newest GTN_GTN block timestamp); when HEAD is newer,
+    // files changed since are misdated or absent (e.g. a post added
+    // in HEAD). Guard: overlay whatever the live log can see (even a
+    // shallow window) — live mod is a true lower bound usable via
+    // max(), live pub only where an add event was actually seen —
+    // and take live entries for paths the cache lacks entirely.
     const pub = cacheGitEvents(root, 'git-pub')
-    if (pub) {
-      const lin = replayGitEvents(pub.events)
-      const mod = cacheGitEvents(root, 'git-mod')
-      if (mod) {
-        const modLin = replayGitEvents(mod.events)
-        for (const k of Object.keys(modLin)) {
-          lin[k] = { pub: lin[k]?.pub ?? modLin[k].pub, mod: modLin[k].mod }
+    if (!pub) {
+      const live = liveGitEvents(root)
+      return live ? { dates: replayGitEvents(live.events).lin, earliest: live.earliest } : empty
+    }
+    const { lin } = replayGitEvents(pub.events)
+    let genTs = pub.genTs
+    const mod = cacheGitEvents(root, 'git-mod')
+    if (mod) {
+      genTs = Math.max(genTs, mod.genTs)
+      const modLin = replayGitEvents(mod.events).lin
+      for (const k of Object.keys(modLin)) {
+        const cur = lin[k]
+        lin[k] = cur
+          ? { pub: cur.pub, pubDt: cur.pubDt, mod: modLin[k].mod, modDt: modLin[k].modDt }
+          : { ...modLin[k] }
+      }
+    }
+    let headTs = 0
+    try {
+      headTs = Number(
+        execFileSync('git', ['show', '-s', '--format=%ct', 'HEAD'], {
+          cwd: root, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'],
+        }).toString().trim(),
+      ) || 0
+    } catch {}
+    void genTs
+    void headTs
+    // Overlay live-window dates (always attempted in the fallback
+    // path; a no-op when the live log sees nothing new).
+    const live = liveGitEvents(root)
+    if (live) {
+      const { lin: liveLin, pubExact } = replayGitEvents(live.events)
+      for (const k of Object.keys(liveLin)) {
+        const cur = lin[k]
+        if (!cur) { lin[k] = liveLin[k]; continue }
+        if (liveLin[k].modDt > cur.modDt) { cur.mod = liveLin[k].mod; cur.modDt = liveLin[k].modDt }
+        if (pubExact.has(k) && liveLin[k].pubDt < cur.pubDt) {
+          cur.pub = liveLin[k].pub; cur.pubDt = liveLin[k].pubDt
         }
       }
-      return { dates: lin, earliest: pub.earliest }
+      const earliest =
+        pub.earliest && live.earliest
+          ? pub.earliest < live.earliest ? pub.earliest : live.earliest
+          : pub.earliest || live.earliest
+      return { dates: lin, earliest }
     }
-    return empty
+    return { dates: lin, earliest: pub.earliest }
   } catch {
     return empty
   }
 }
 
-export function gitDates(root: string): Record<string, { pub: string; mod: string }> {
+export function gitDates(root: string): Record<string, GitDateRec> {
   return gitHistory(root).dates
 }
 
@@ -887,6 +1096,63 @@ function walk(dir: string, ext: string, acc: string[] = []): string[] {
   return acc
 }
 
+/** Minimal markdown->HTML for teaching-philosophy story bodies
+ *  (paragraphs, headings, nested bullet lists, bold/italic/code and
+ *  links). Deliberately narrow: authored story files use only these. */
+function storyMdToHtml(md: string): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const inline = (s: string) =>
+    esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, t, u) => `<a href="${String(u).replace(/"/g, '&quot;')}">${t}</a>`)
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(?<![*\w])\*([^*\n]+)\*/g, '<em>$1</em>')
+  const lines = md.split('\n')
+  const out: string[] = []
+  let i = 0
+  const isListLine = (l: string) => /^\s*[-*]\s+/.test(l)
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) { i++; continue }
+    const h = line.match(/^(#{1,6})\s+(.*)$/)
+    if (h) { out.push(`<h${h[1].length}>${inline(h[2].trim())}</h${h[1].length}>`); i++; continue }
+    if (isListLine(line)) {
+      // Nested bullet list by indentation (2 spaces per level).
+      const items: { depth: number; text: string }[] = []
+      while (i < lines.length && (isListLine(lines[i]) || (!lines[i].trim() && items.length && isListLine(lines[i + 1] || '')))) {
+        if (!lines[i].trim()) { i++; continue }
+        const m = lines[i].match(/^(\s*)[-*]\s+(.*)$/)!
+        items.push({ depth: Math.floor(m[1].length / 2), text: m[2] })
+        i++
+      }
+      const renderList = (from: number, depth: number): [string, number] => {
+        let html = '<ul>'
+        let j = from
+        while (j < items.length && items[j].depth >= depth) {
+          if (items[j].depth > depth) {
+            const [sub, nj] = renderList(j, items[j].depth)
+            html = html.replace(/<\/li>$/, '') + sub + '</li>'
+            j = nj
+          } else {
+            html += `<li>${inline(items[j].text)}</li>`
+            j++
+          }
+        }
+        return [html + '</ul>', j]
+      }
+      out.push(renderList(0, items[0]?.depth || 0)[0])
+      continue
+    }
+    const para: string[] = [line.trim()]
+    i++
+    while (i < lines.length && lines[i].trim() && !isListLine(lines[i]) && !/^#{1,6}\s/.test(lines[i])) {
+      para.push(lines[i].trim()); i++
+    }
+    out.push(`<p>${inline(para.join(' '))}</p>`)
+  }
+  return out.join('\n')
+}
+
 export function scanSite(root: string): GtnData {
   if (cache) return cache
   const only = onlyTopics()
@@ -896,6 +1162,9 @@ export function scanSite(root: string): GtnData {
     tutorialTitles: {},
     contributors: {},
     byContributor: {},
+    contributorMaterials: {},
+    philosophyStories: [],
+    githubByAuthor: {},
     icons: {},
     bib: {},
     boxLabels: {},
@@ -955,6 +1224,18 @@ export function scanSite(root: string): GtnData {
         // path-safe; mirror that check here.
         hasPage: /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id),
         github: p?.github !== false,
+        affiliations: Array.isArray(p?.affiliations) ? p.affiliations.map(String) : undefined,
+        formerAffiliations: Array.isArray(p?.former_affiliations)
+          ? p.former_affiliations.map(String)
+          : undefined,
+        matrix: p?.matrix ? String(p.matrix) : undefined,
+        twitter: p?.twitter ? String(p.twitter) : undefined,
+        linkedin: p?.linkedin ? String(p.linkedin) : undefined,
+        fediverse: p?.fediverse ? String(p.fediverse) : undefined,
+        bluesky: p?.bluesky ? String(p.bluesky) : undefined,
+        ror: p?.ror ? String(p.ror) : undefined,
+        elixirNode: p?.elixir_node ? String(p.elixir_node) : undefined,
+        inMemoriam: p?.in_memoriam ? String(p.in_memoriam) : undefined,
         avatarUrl: avatarUrlFor(p, id, data.fundAssets),
         bio: p?.bio ? stripHtml(String(p.bio)) : undefined,
         joined: p?.joined ? String(p.joined).slice(0, 7) : undefined,
@@ -980,7 +1261,46 @@ export function scanSite(root: string): GtnData {
       Object.keys(data.contributors).map((k) => [k.toLowerCase(), k] as const),
     )
     if (gh && typeof gh === 'object') {
+      // Per-author GitHub activity for contributor pages, mirroring
+      // author-page.rb's prs/reviews tallies (recent 5 kept; PR
+      // counts are raw merged counts, review counts de-duplicated
+      // per PR to the latest review, as upstream).
+      const act = (id: string): GithubActivityLite & { _prs: any[]; _revs: any[] } =>
+        ((data.githubByAuthor[id] ||= {
+          prsCount: 0,
+          reviewsCount: 0,
+          prsRecent: [],
+          reviewsRecent: [],
+          _prs: [],
+          _revs: [],
+        } as any) as any)
+      const prLite = (pr: any, author: string) => ({
+        title: String(pr?.title || ''),
+        url: String(pr?.url || ''),
+        author,
+        labels: Array.isArray(pr?.labels)
+          ? pr.labels.map((l: any) => String(typeof l === 'object' ? l?.name || '' : l)).filter(Boolean)
+          : [],
+      })
       for (const pr of Object.values<any>(gh)) {
+        const authorLogin = pr?.author?.login ? String(pr.author.login) : ''
+        if (authorLogin && authorLogin !== 'github-actions' && pr?.mergedAt) {
+          const a = act(byLower.get(authorLogin.toLowerCase()) || authorLogin)
+          a.prsCount++
+          a._prs.push({ date: String(pr.mergedAt), lite: prLite(pr, authorLogin) })
+        }
+        const revByLogin = new Map<string, any>()
+        for (const rev of pr?.reviews || []) {
+          const login = rev?.author?.login ? String(rev.author.login) : ''
+          if (!login || login === 'github-actions' || !rev?.submittedAt) continue
+          const cur = revByLogin.get(login)
+          if (!cur || String(rev.submittedAt) > String(cur.submittedAt)) revByLogin.set(login, rev)
+        }
+        for (const [login] of revByLogin) {
+          const a = act(byLower.get(login.toLowerCase()) || login)
+          a.reviewsCount++
+          a._revs.push({ date: String(revByLogin.get(login).submittedAt), lite: prLite(pr, login) })
+        }
         const reviewers: string[] = []
         for (const rev of pr?.reviews || []) {
           const login = rev?.author?.login ? String(rev.author.login) : ''
@@ -995,6 +1315,18 @@ export function scanSite(root: string): GtnData {
           const list = (data.reviewersByPath[p] ||= [])
           for (const r of reviewers) if (!list.includes(r)) list.push(r)
         }
+      }
+      for (const a of Object.values(data.githubByAuthor) as any[]) {
+        a.prsRecent = (a._prs || [])
+          .sort((x: any, y: any) => (x.date < y.date ? 1 : -1))
+          .slice(0, 5)
+          .map((x: any) => x.lite)
+        a.reviewsRecent = (a._revs || [])
+          .sort((x: any, y: any) => (x.date < y.date ? 1 : -1))
+          .slice(0, 5)
+          .map((x: any) => x.lite)
+        delete a._prs
+        delete a._revs
       }
     }
   } catch {}
@@ -1078,6 +1410,70 @@ export function scanSite(root: string): GtnData {
   // in gitDates; Jekyll dates them by the recording itself).
   const recordingDatesByTutorial = new Map<string, string[]>()
 
+  // Per-contributor material index mirroring _plugins/author-page.rb's
+  // pusher(): legacy `contributors:` lists push once (no activity),
+  // otherwise every contributions-type occurrence pushes (activity =
+  // type key), plus top-level maintainers/funding. Lists are grouped
+  // by material (activities merged, in encounter order); counts are
+  // the raw push counts upstream headings use.
+  const contribByLower = new Map(
+    Object.keys(data.contributors).map((k) => [k.toLowerCase(), k] as const),
+  )
+  const canonId = (raw: any): string => {
+    const id =
+      typeof raw === 'object' && raw !== null
+        ? String((raw as any).userid ?? (raw as any).id ?? '').trim()
+        : String(raw ?? '').trim()
+    if (!id) return ''
+    return data.contributors[id]?.id || contribByLower.get(id.toLowerCase()) || id
+  }
+  type CmCat = 'tutorials' | 'slides' | 'pathways' | 'faqs' | 'events' | 'videos' | 'news'
+  const cmEntry = (id: string): ContributorMaterials =>
+    (data.contributorMaterials[id] ||= {
+      tutorials: [],
+      slides: [],
+      pathways: [],
+      faqs: [],
+      events: [],
+      videos: [],
+      news: [],
+      editors: [],
+      counts: { tutorials: 0, slides: 0, pathways: 0, faqs: 0, events: 0, videos: 0, news: 0, editors: 0 },
+    })
+  const pushMaterial = (
+    fm: Record<string, any>,
+    cat: CmCat,
+    mat: { title: string; link: string; topic?: string; date?: string },
+  ) => {
+    const pushes: { id: string; act: string }[] = []
+    if (Array.isArray(fm.contributors)) {
+      for (const c of fm.contributors) { const id = canonId(c); if (id) pushes.push({ id, act: '' }) }
+    } else if (fm.contributions && typeof fm.contributions === 'object') {
+      for (const [type, list] of Object.entries<any>(fm.contributions)) {
+        if (!Array.isArray(list)) continue
+        for (const c of list) { const id = canonId(c); if (id) pushes.push({ id, act: type }) }
+      }
+    }
+    if (Array.isArray(fm.maintainers))
+      for (const c of fm.maintainers) { const id = canonId(c); if (id) pushes.push({ id, act: 'maintainer' }) }
+    if (Array.isArray(fm.funding))
+      for (const c of fm.funding) { const id = canonId(c); if (id) pushes.push({ id, act: 'funding' }) }
+    for (const p of pushes) pushOne(p.id, cat, mat, p.act)
+  }
+  const pushOne = (
+    id: string,
+    cat: CmCat,
+    mat: { title: string; link: string; topic?: string; date?: string },
+    act: string,
+  ) => {
+    const e = cmEntry(id)
+    e.counts[cat]++
+    const list = e[cat] as ContributorMaterials[CmCat]
+    const found = list.find((x) => x.link === mat.link)
+    if (found) { if (act && !found.activities.includes(act)) found.activities.push(act) }
+    else list.push({ ...mat, activities: act ? [act] : [] })
+  }
+
   // tutorials by scanning topics/<topic>/tutorials/<slug>/tutorial.md
   const topicsDir = path.join(root, 'topics')
   for (const topicName of Object.keys(data.topics).sort()) {
@@ -1098,6 +1494,105 @@ export function scanSite(root: string): GtnData {
       // Record titles even for drafts so requirement links can resolve
       // human titles for draft lessons (excluded from listings below).
       if (fm.title) data.tutorialTitles[`${topicName}/${slug}`] = String(fm.title)
+      // Full per-contributor materials (author-page.rb pushes include
+      // drafts; grouped lists built from all contribution roles).
+      {
+        const plainT = stripHtml(String(fm.title || slug))
+        if (hasTutorial && String(fm.layout || '') === 'tutorial_hands_on') {
+          pushMaterial(fm, 'tutorials', {
+            title: plainT,
+            link: `/training-material/topics/${topicName}/tutorials/${slug}/tutorial.html`,
+            topic: topicName,
+          })
+          for (const rl of [fm.recordings, fm.slide_recordings]) {
+            if (!Array.isArray(rl)) continue
+            for (const r of rl) {
+              for (const [key, act] of [['speakers', 'speaker'], ['captioners', 'captioner']] as const) {
+                const people = Array.isArray(r?.[key]) ? r[key] : []
+                for (const person of people) {
+                  const id = canonId(person)
+                  if (!id) continue
+                  const e = cmEntry(id)
+                  e.counts.videos++
+                  const found = e.videos.find(
+                    (x) => x.link === `/training-material/topics/${topicName}/tutorials/${slug}/tutorial.html`,
+                  )
+                  const entry = {
+                    title: plainT,
+                    link: `/training-material/topics/${topicName}/tutorials/${slug}/tutorial.html`,
+                    topic: topicName,
+                    activities: [act],
+                  }
+                  if (found) { if (!found.activities.includes(act)) found.activities.push(act) }
+                  else e.videos.push(entry)
+                }
+              }
+            }
+          }
+        }
+        if (hasSlides) {
+          const slidesFm = readFm(slidesFile)
+          if (['base_slides', 'introduction_slides', 'tutorial_slides'].includes(String(slidesFm.layout || ''))) {
+            pushMaterial(slidesFm, 'slides', {
+              title: stripHtml(String(slidesFm.title || fm.title || slug)),
+              link: `/training-material/topics/${topicName}/tutorials/${slug}/slides.html`,
+              topic: topicName,
+            })
+          }
+        }
+        // Translated sibling pages are separate site.pages upstream
+        // (own list rows, own links): tutorial_<LANG>.md /
+        // slides_<LANG>.html in the same lesson directory.
+        try {
+          for (const fn of fs.readdirSync(lessonDir).sort()) {
+            const tm = fn.match(/^tutorial_([A-Z]+)\.md$/)
+            const sm = fn.match(/^slides(_[A-Z]+)*\.html$/)
+            if (tm && hasTutorial) {
+              const tfm = readFm(path.join(lessonDir, fn))
+              if (String(tfm.layout || '') === 'tutorial_hands_on') {
+                pushMaterial(tfm, 'tutorials', {
+                  title: stripHtml(String(tfm.title || slug)),
+                  link: `/training-material/topics/${topicName}/tutorials/${slug}/${fn.replace(/\.md$/, '.html')}`,
+                  topic: topicName,
+                })
+              }
+            } else if (sm && fn !== 'slides.html') {
+              const sfm = readFm(path.join(lessonDir, fn))
+              if (['base_slides', 'introduction_slides', 'tutorial_slides'].includes(String(sfm.layout || ''))) {
+                pushMaterial(sfm, 'slides', {
+                  title: stripHtml(String(sfm.title || slug)),
+                  link: `/training-material/topics/${topicName}/tutorials/${slug}/${fn}`,
+                  topic: topicName,
+                })
+              }
+            }
+          }
+        } catch {}
+        // Production reviewer ingestion (author-page.rb post_read
+        // hook): GitHub reviewers of a file join its reviewing
+        // contributors, so they appear (🧐) in contributor lists.
+        if (hasTutorial) {
+          const rel = `topics/${topicName}/tutorials/${slug}/tutorial.md`
+          for (const rid of data.reviewersByPath[rel] || []) {
+            pushOne(rid, 'tutorials', {
+              title: plainT,
+              link: `/training-material/topics/${topicName}/tutorials/${slug}/tutorial.html`,
+              topic: topicName,
+            }, 'reviewing')
+          }
+        }
+        if (hasSlides) {
+          const rel = `topics/${topicName}/tutorials/${slug}/slides.html`
+          const sTitle = stripHtml(String(fm.title || slug))
+          for (const rid of data.reviewersByPath[rel] || []) {
+            pushOne(rid, 'slides', {
+              title: sTitle,
+              link: `/training-material/topics/${topicName}/tutorials/${slug}/slides.html`,
+              topic: topicName,
+            }, 'reviewing')
+          }
+        }
+      }
       if (fm.draft === true || fm.draft === 'true') continue
       const wfNames = hasTutorial
         ? (() => {
@@ -1312,6 +1807,11 @@ export function scanSite(root: string): GtnData {
       cover = '/training-material/' + cover.replace(/^\.?\//, '')
       if (!cover.startsWith('http')) data.fundAssets.push(cover.slice('/training-material/'.length))
     }
+    pushMaterial(fm, 'news', {
+      title: String(fm.title || base.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.md$/, '')),
+      link: `/training-material/news/_posts/${base.replace(/\.md$/, '.html')}`,
+      date: dm[1],
+    })
     newsItems.push({
       title: String(fm.title || base.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.md$/, '')),
       date: dm[1],
@@ -1348,11 +1848,15 @@ export function scanSite(root: string): GtnData {
     if (!fm.date_start) continue
     const rel = path.relative(root, file)
     const locRaw = fm.location ?? fm.event_location
+    // format_location_simple order: name, address, city, region,
+    // country, postcode (city/country were being dropped).
     const location =
       typeof locRaw === 'string'
         ? locRaw
         : locRaw && typeof locRaw === 'object'
-          ? [locRaw.name, locRaw.address].filter(Boolean).join(', ') || undefined
+          ? [locRaw.name, locRaw.address, locRaw.city, locRaw.region, locRaw.country, locRaw.postcode]
+              .filter(Boolean)
+              .join(', ') || undefined
           : undefined
     // Program tutorial refs ("topic/slug"), mirroring
     // get_upcoming_events (_plugins/gtn.rb L718-724): flatten
@@ -1379,6 +1883,11 @@ export function scanSite(root: string): GtnData {
         evTutorialSlugs = [...new Set(evTutorialRefs.map((r) => r.split('/')[1]))]
       }
     }
+    pushMaterial(fm, 'events', {
+      title: String(fm.title || path.basename(file)),
+      link: `/training-material/${path.relative(root, file).replace(/\.md$/, '.html')}`,
+      date: dateStr(fm.date_start),
+    })
     eventItems.push({
       title: String(fm.title || path.basename(file)),
       dateStart: dateStr(fm.date_start),
@@ -1423,9 +1932,21 @@ export function scanSite(root: string): GtnData {
   } catch {}
 
   // learning pathways
+  const pathwayBoards: { id: string; title: string; name: string }[] = []
   for (const file of walk(path.join(root, 'learning-pathways'), '.md')) {
     const fm = readFm(file)
     if (String(fm.layout || '') !== 'learning-pathway') continue
+    pushMaterial(fm, 'pathways', {
+      title: String(fm.title || path.basename(file)),
+      link: `/training-material/learning-pathways/${path.basename(file).replace(/\.md$/, '.html')}`,
+    })
+    for (const b of Array.isArray(fm.editorial_board) ? fm.editorial_board : []) {
+      pathwayBoards.push({
+        id: canonId(b),
+        title: String(fm.title || path.basename(file)),
+        name: path.basename(file).replace(/\.md$/, ''),
+      })
+    }
     const coverRaw = fm['cover-image'] ? String(fm['cover-image']) : '/assets/images/GTNLogo1000.png'
     if (!/^https?:\/\//.test(coverRaw)) {
       data.fundAssets.push(coverRaw.replace(/^\//, ''))
@@ -1478,9 +1999,26 @@ export function scanSite(root: string): GtnData {
         data.funders.push({
           id,
           name: String(ent.short_name || ent.name || id),
+          fullName: ent.name ? String(ent.name) : undefined,
+          shortName: ent.short_name ? String(ent.short_name) : undefined,
           url: ent.url ? String(ent.url) : undefined,
           avatar,
           statement: ent.funding_statement ? stripHtml(String(ent.funding_statement)) : undefined,
+          fundingStatement: ent.funding_statement ? String(ent.funding_statement) : undefined,
+          bio: ent.bio ? String(ent.bio) : undefined,
+          joined: ent.joined ? String(ent.joined).slice(0, 7) : undefined,
+          github: ent.github !== false,
+          ror: ent.ror ? String(ent.ror) : undefined,
+          email: ent.email ? String(ent.email) : undefined,
+          funderName: ent.funder_name ? String(ent.funder_name) : undefined,
+          fundingId: ent.funding_id ? String(ent.funding_id) : undefined,
+          fundingIdDisplay: ent.funding_id_display ? String(ent.funding_id_display) : undefined,
+          fundingDatabase: ent.funding_database ? String(ent.funding_database) : undefined,
+          startDate: ent.start_date ? String(ent.start_date) : undefined,
+          endDate: ent.end_date ? String(ent.end_date) : undefined,
+          halloffame: ent['gtn-halloffame'] !== 'no',
+          hasPage:
+            ent['gtn-halloffame'] !== 'no' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id),
           kind,
         })
         const jy = ent.joined ? String(ent.joined).slice(0, 4) : ''
@@ -1490,6 +2028,21 @@ export function scanSite(root: string): GtnData {
   }
   loadFunders('GRANTS.yaml', 'grant')
   loadFunders('ORGANISATIONS.yaml', 'organisation')
+  // Members/former members per org/grant, inverting persons'
+  // affiliations like _plugins/gtn.rb (site.data augmentation).
+  {
+    const byId = new Map(data.funders.map((f) => [f.id, f] as const))
+    for (const c of Object.values(data.contributors)) {
+      for (const a of c.affiliations || []) {
+        const f = byId.get(a)
+        if (f) (f.members ||= []).push(c.id)
+      }
+      for (const a of c.formerAffiliations || []) {
+        const f = byId.get(a)
+        if (f) (f.formerMembers ||= []).push(c.id)
+      }
+    }
+  }
 
   // by-tag synthetic topics + tag-based metadata topics (mirrors
   // _plugins/by-tag-pages.rb and synthetic tag_based topics)
@@ -1729,6 +2282,92 @@ export function scanSite(root: string): GtnData {
       }
     }
     data.whatIsPathway.text = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+  } catch {}
+
+  // Topic-level slide decks (topics/<topic>/slides/*.html,
+  // introduction_slides) are slides materials upstream too.
+  for (const topicName of Object.keys(data.topics)) {
+    const sdir = path.join(root, 'topics', topicName, 'slides')
+    let files: string[] = []
+    try { files = fs.readdirSync(sdir).filter((n) => n.endsWith('.html')) } catch {}
+    for (const fn of files.sort()) {
+      const fm = readFm(path.join(sdir, fn))
+      if (!['base_slides', 'introduction_slides', 'tutorial_slides'].includes(String(fm.layout || ''))) continue
+      pushMaterial(fm, 'slides', {
+        title: stripHtml(String(fm.title || fn)),
+        link: `/training-material/topics/${topicName}/slides/${fn}`,
+        topic: topicName,
+      })
+    }
+  }
+
+  // FAQ materials for contributor pages (layout `faq` under faqs/ or
+  // topics/<topic>/.../faqs/), mirroring author-page.rb + the yearly
+  // bucket walk above.
+  {
+    const faqFiles: string[] = []
+    for (const f of walk(path.join(root, 'faqs'), '.md')) faqFiles.push(f)
+    for (const f of walk(path.join(root, 'topics'), '.md')) {
+      if (f.split(path.sep).join('/').includes('/faqs/')) faqFiles.push(f)
+    }
+    for (const file of faqFiles) {
+      const fm = readFm(file)
+      if (String(fm.layout || '') !== 'faq') continue
+      const rel = path.relative(root, file).split(path.sep).join('/')
+      const segs = rel.split('/')
+      const topic =
+        segs[0] === 'topics' ? segs[1] : segs[0] === 'faqs' && segs.length > 2 ? segs[1] : undefined
+      if (only && topic && !only.includes(topic)) continue
+      pushMaterial(fm, 'faqs', {
+        title: stripHtml(String(fm.title || path.basename(file))),
+        link: `/training-material/${rel.replace(/\.md$/, '.html')}`,
+        topic: topic && data.topics[topic] ? topic : undefined,
+      })
+    }
+  }
+
+  // Editorial roles: topics whose editorial_board includes the
+  // contributor, plus learning pathways likewise (author-page.rb).
+  for (const topic of Object.values(data.topics)) {
+    for (const b of topic.editorial_board || []) {
+      const id = canonId(b)
+      if (!id) continue
+      const e = cmEntry(id)
+      e.editors.push({
+        title: topic.title,
+        link: `/training-material/topics/${topic.name}/`,
+        layout: 'topic',
+      })
+      e.counts.editors++
+    }
+  }
+  for (const b of pathwayBoards) {
+    if (!b.id) continue
+    const e = cmEntry(b.id)
+    e.editors.push({
+      title: b.title,
+      link: `/training-material/learning-pathways/${b.name}.html`,
+      layout: 'learning-pathway',
+    })
+    e.counts.editors++
+  }
+
+  // Teaching-philosophy stories for the experiences listing page
+  // (topics/teaching/tutorials/experiences/tutorial.md gathers
+  // site.pages where layout == training_philosophy upstream).
+  try {
+    const expDir = path.join(root, 'topics', 'teaching', 'tutorials', 'experiences')
+    for (const name of fs.readdirSync(expDir).filter((n) => n.endsWith('.md')).sort()) {
+      const parsed = parseFrontmatter(fs.readFileSync(path.join(expDir, name), 'utf8'))
+      if (String(parsed.fm.layout || '') !== 'training_philosophy') continue
+      const username = parsed.fm.username ? String(parsed.fm.username) : ''
+      if (!username) continue
+      data.philosophyStories.push({
+        username,
+        link: `/training-material/topics/teaching/tutorials/experiences/${name.replace(/\.md$/, '.html')}`,
+        html: storyMdToHtml(parsed.body),
+      })
+    }
   } catch {}
 
   const uniqueLinks = new Set<string>()

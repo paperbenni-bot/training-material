@@ -902,3 +902,27 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
 .gtn-toots-follow a:focus-visible {
   outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px;
 }
+
+/* Embed pages (topic-embed, e.g. tags/<tag>/embed.html): bare
+   document like the old embed layout — no site chrome. */
+.gtn-embed-page .VPNav,
+.gtn-embed-page .VPSidebar,
+.gtn-embed-page .VPFooter,
+.gtn-embed-page .VPDocAside,
+.gtn-embed-doc .VPNav,
+.gtn-embed-doc .VPSidebar,
+.gtn-embed-doc .VPFooter,
+.gtn-embed-doc .VPDocAside {
+  display: none !important;
+}
+.gtn-embed-page .VPContent,
+.gtn-embed-doc .VPContent {
+  padding-top: 0 !important;
+  margin-left: 0 !important;
+}
+.gtn-embed-page .VPDoc .container,
+.gtn-embed-doc .VPDoc .container {
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 24px !important;
+}
