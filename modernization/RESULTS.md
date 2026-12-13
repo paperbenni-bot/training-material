@@ -138,6 +138,10 @@ not tutorials.
 
 ## Sparse checkouts & subset builds
 
+**Contributor-friendly walkthrough:** [SPARSE.md](SPARSE.md) —
+partial clone + sparse checkout of just your topic, local
+preview, PR back. No full download, no GitHub web editor needed.
+
 Two levels, both verified on this machine:
 
 **Subset build in a full clone** (fastest to reason about):

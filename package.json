@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@axe-core/cli": "^4.6.0",
-    "canvas": "v3.0.0-rc2",
     "ffmpeg-static": "^4.4.0",
     "hsluv": "^1.0.2",
     "http-server": "^13.0.2",
