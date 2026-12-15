@@ -407,6 +407,24 @@ a.btn.btn-success:hover { background: var(--gtn-success-hover); }
   user-select: text;
 }
 .gtn-bibtex code { user-select: text; }
+/* Sparse/subset checkout banner (Layout #layout-top; dev/subset only,
+   never in full production builds — see generate-data sparseInfo). */
+.gtn-sparse-banner {
+  display: flex; align-items: flex-start; gap: 0.75rem;
+  padding: 0.6rem 1rem;
+  font-size: 0.9rem; line-height: 1.5;
+  color: var(--vp-c-text-1);
+  background: var(--vp-custom-block-warning-bg);
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+.gtn-sparse-banner span { flex: 1; }
+.gtn-sparse-banner code { font-size: 0.85em; }
+.gtn-sparse-dismiss {
+  flex: none; padding: 0.15rem 0.4rem; line-height: 1;
+  color: inherit; background: transparent;
+  border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+}
+.gtn-sparse-dismiss:hover { border-color: var(--vp-c-divider); background: var(--vp-c-bg-soft); }
 .gtn-copy-btn {
   position: absolute; top: 0.5rem; right: 0.5rem; z-index: 1;
   display: inline-flex; align-items: center; gap: 0.35rem;

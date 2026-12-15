@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import { execSync } from 'node:child_process'
 import { compile as sassCompile } from 'sass'
 import { stringify as stringifyYaml } from 'yaml'
-import { scanSite, parseFrontmatter } from './gtn-scan.ts'
+import { scanSite, parseFrontmatter, onlyTopics } from './gtn-scan.ts'
 import { expandLiquid } from './plugins/gtn/expand.ts'
 import {
   dedupeFrontmatter,
@@ -1080,6 +1080,51 @@ export function generateData(root: string) {
     tutorialRefs: e.tutorialRefs,
   })
 
+  // Sparse/subset detection for the Layout banner: env subset
+  // (GTN_ONLY_TOPIC), sparse-checkout patterns, or topics present in
+  // git but missing on disk. Full production builds match none.
+  const computeSparseInfo = () => {
+    const only = onlyTopics()
+    let allTopics: string[] = []
+    try {
+      allTopics = execSync('git ls-tree -d --name-only HEAD:topics/', {
+        cwd: root,
+        encoding: 'utf8',
+      })
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    } catch {}
+    const diskTopics = () => {
+      try {
+        return fs
+          .readdirSync(path.join(root, 'topics'), { withFileTypes: true })
+          .filter((e) => e.isDirectory())
+          .map((e) => e.name)
+      } catch {
+        return [] as string[]
+      }
+    }
+    if (!allTopics.length) allTopics = diskTopics()
+    const onDisk = diskTopics()
+    let sparseFile = false
+    try {
+      const sp = execSync('git rev-parse --git-path info/sparse-checkout', {
+        cwd: root,
+        encoding: 'utf8',
+      }).trim()
+      sparseFile = fs.readFileSync(path.resolve(root, sp), 'utf8').trim().length > 0
+    } catch {}
+    const included = only ?? allTopics.filter((t) => onDisk.includes(t))
+    const missing = allTopics.filter((t) => !included.includes(t))
+    return {
+      sparse: !!only || sparseFile || missing.length > 0,
+      included,
+      missing,
+      missingCount: missing.length,
+    }
+  }
+
   const json = JSON.stringify({
     topics,
     tutorialsByTopic,
@@ -1105,6 +1150,7 @@ export function generateData(root: string) {
     tagPageSlugs: Object.keys(data.topics)
       .filter((n) => n.startsWith('by_tag_'))
       .map((n) => slugify(n.slice('by_tag_'.length))),
+    sparseInfo: computeSparseInfo(),
     icons: data.icons,
     boxLabels: data.boxLabels,
     contributorsGeojson: {

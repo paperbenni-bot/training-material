@@ -46,6 +46,26 @@ const isTopicEmbed = computed(() => gl.value === 'topic-embed')
 const isCommunity = computed(() => gl.value === 'community')
 const isMaintainer = computed(() => gl.value === 'topic-maintainer')
 const topicPageName = computed(() => String((frontmatter.value as any).topic_name || ''))
+
+// Sparse/subset checkout banner (generate-data sparseInfo): shown only
+// when topics are missing locally (sparse patterns or GTN_ONLY_TOPIC
+// subset builds); production full builds never trigger it.
+const sparseInfo = computed(
+  () =>
+    (gtn as any).sparseInfo as
+      | { sparse: boolean; included: string[]; missing: string[]; missingCount: number }
+      | undefined,
+)
+const sparseDismissed = ref(false)
+const sparseVisible = computed(() => !!sparseInfo.value?.sparse && !sparseDismissed.value)
+const sparseIncludedLabel = computed(() => {
+  const inc = sparseInfo.value?.included ?? []
+  return inc.length ? inc.join(', ') : 'no topics'
+})
+const sparseMissingShort = computed(() => {
+  const m = sparseInfo.value?.missing ?? []
+  return m.length <= 6 ? m.join(', ') : `${m.slice(0, 6).join(', ')} +${m.length - 6} more`
+})
 const injectedDup = ref({ community: false, maintainer: false })
 function checkInjectedDup() {
   if (typeof document === 'undefined') return
@@ -189,6 +209,24 @@ watch(
 
 <template>
   <Layout :class="{ 'gtn-embed-page': isTopicEmbed }">
+    <template #layout-top>
+      <div v-if="sparseVisible" class="gtn-sparse-banner" role="status">
+        <span>
+          <strong>Sparse checkout preview.</strong>
+          Showing only {{ sparseIncludedLabel }} — {{ sparseInfo?.missingCount }} topic(s) not checked
+          out ({{ sparseMissingShort }}), so links to them will 404 locally. Run
+          <code>bun run contribute.ts</code> to change what is checked out.
+        </span>
+        <button
+          type="button"
+          class="gtn-sparse-dismiss"
+          aria-label="Dismiss sparse checkout banner"
+          @click="sparseDismissed = true"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    </template>
     <template v-if="isTutorial" #doc-before>
       <TutorialHeader />
     </template>
