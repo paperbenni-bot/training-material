@@ -50,7 +50,8 @@ The helper:
 - changes selection later (add/remove topics, shrink back down),
 - scaffolds a new tutorial by copying `tutorial-template/` whole
   (you fill in the content; see the guides it prints),
-- prints the `GTN_ONLY_TOPIC=…` preview command and URL,
+- prints the `GTN_ONLY_TOPIC=…` preview command/URL and offers to
+  start the dev server for you (Ctrl-C returns to the menu),
 - is scriptable: `--list-topics`, `--list-tutorials <topic>`,
   `--topic <t> --tutorial <s>`, `--add-topic`, `--remove-topic`,
   `--new-tutorial --slug <s>`, `--status`, `--everything --yes`.

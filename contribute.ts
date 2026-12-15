@@ -18,7 +18,7 @@
 //   bun run contribute.ts --new-tutorial --topic <topic> --slug <slug>
 //   bun run contribute.ts --everything --yes   (large!)
 //   bun run contribute.ts --status [--install]
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -317,6 +317,45 @@ async function offerInstall(ui: UI) {
   }
 }
 
+function startPreview(topic: string | undefined, port = 5173): Promise<void> {
+  return new Promise((resolve) => {
+    const env = topic ? { ...process.env, GTN_ONLY_TOPIC: topic } : process.env
+    const cmd = `${topic ? `GTN_ONLY_TOPIC=${topic} ` : ''}bunx vitepress dev . --port ${port} --host 127.0.0.1`
+    console.log(
+      `\nStarting preview server${topic ? ` for ${topic}` : ' (all topics)'} — Ctrl-C stops it and returns here:\n  ${cmd}\n`,
+    )
+    const child = spawn('bunx', ['vitepress', 'dev', '.', '--port', String(port), '--host', '127.0.0.1'], {
+      cwd: ROOT,
+      stdio: 'inherit',
+      env,
+    })
+    const onSigint = () => child.kill('SIGINT')
+    process.once('SIGINT', onSigint)
+    const done = () => {
+      process.removeListener('SIGINT', onSigint)
+      resolve()
+    }
+    child.on('error', (e) => {
+      console.log(`Could not start preview server (${e.message}). Run manually:\n  ${cmd}`)
+      done()
+    })
+    child.on('exit', done)
+  })
+}
+
+async function offerPreview(sel: Selection, ui: UI) {
+  const topic = sel.tutorial?.topic ?? (sel.everything ? undefined : sel.topics[0])
+  if (!topic && !sel.everything) return
+  if (!fs.existsSync(path.join(ROOT, 'node_modules'))) {
+    ui.note('Preview needs dependencies first: bun install --ignore-scripts')
+    return
+  }
+  const what = topic ? `for ${topic}` : '(all topics)'
+  if (await ui.confirm(`Start the preview server ${what} now?`, true)) {
+    await startPreview(topic)
+  }
+}
+
 async function flowExisting(sel: Selection, ui: UI) {
   const topics = listTopics()
   if (!topics.length) return ui.note('No topics found (offline? could not list topics/ from git).')
@@ -335,6 +374,7 @@ async function flowExisting(sel: Selection, ui: UI) {
   applySelection(sel)
   await offerInstall(ui)
   ui.note(previewText(sel))
+  await offerPreview(sel, ui)
 }
 
 async function flowNew(sel: Selection, ui: UI) {
@@ -372,6 +412,7 @@ async function flowNew(sel: Selection, ui: UI) {
   )
   await offerInstall(ui)
   ui.note(previewText(sel))
+  await offerPreview(sel, ui)
 }
 
 async function flowChange(sel: Selection, ui: UI) {
@@ -384,6 +425,7 @@ async function flowChange(sel: Selection, ui: UI) {
   ui.note('Updating checkout (removed topics are deleted from disk; git keeps them recoverable)…')
   applySelection(sel)
   ui.note(previewText(sel))
+  await offerPreview(sel, ui)
 }
 
 async function flowEverything(sel: Selection, ui: UI) {
@@ -397,6 +439,7 @@ async function flowEverything(sel: Selection, ui: UI) {
   ui.note('Disabling sparse checkout and checking out everything…')
   applySelection(sel)
   ui.note(previewText(sel))
+  await offerPreview(sel, ui)
 }
 
 async function interactive() {
@@ -438,6 +481,7 @@ function usage() {
       '  bun run contribute.ts --list-topics',
       '  bun run contribute.ts --list-tutorials <topic>',
       '  bun run contribute.ts --topic <topic> [--tutorial <slug>] [--install]',
+      '  bun run contribute.ts --topic <topic> --preview [--preview-port 5173]',
       '  bun run contribute.ts --add-topic <a,b> | --remove-topic <a,b>',
       '  bun run contribute.ts --new-tutorial --topic <t> --slug <s>',
       '  bun run contribute.ts --everything --yes',
@@ -518,6 +562,17 @@ async function flagsMode(args: string[]) {
     else applySelection(sel)
   } else if (has('--new-tutorial') && has('--no-checkout')) {
     saveState(sel)
+  }
+  if (has('--preview')) {
+    const topic = sel.tutorial?.topic ?? (sel.everything ? undefined : sel.topics[0])
+    if (!topic && !sel.everything)
+      throw new Error('--preview needs a selected topic (--topic or --tutorial)')
+    if (!fs.existsSync(path.join(ROOT, 'node_modules'))) runInstall()
+    const portRaw = get('--preview-port')
+    const port = portRaw !== undefined ? parseInt(portRaw, 10) : 5173
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new Error(`Invalid --preview-port: ${portRaw}`)
+    await startPreview(topic, port)
   }
   if (has('--install') && !fs.existsSync(path.join(ROOT, 'node_modules'))) runInstall()
   if (changed || has('--topic')) console.log(previewText(sel))
