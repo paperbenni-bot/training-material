@@ -20,6 +20,20 @@
 
 This repository collects tutorials, slides, and exercises developed and maintained by the Galaxy community.
 
+## Contributing locally (sparse setup helper)
+
+You do not need to clone the whole (multi-GB) repository to work on one tutorial. Clone only the setup helper, then let it check out just your topic:
+
+```bash
+git clone --filter=blob:none --no-checkout --sparse https://github.com/galaxyproject/training-material.git galaxy-training
+cd galaxy-training
+git sparse-checkout set --no-cone '/contribute.ts' '/package.json' '/bun.lock'
+git checkout
+bun run contribute.ts
+```
+
+The helper lists topics/tutorials without downloading them, expands or shrinks the sparse checkout on demand, can scaffold a new tutorial from the template, and prints the preview command for your selection. See `modernization/SPARSE.md` for details and the manual equivalent. (POC note: until the VitePress branch merges upstream, clone `https://github.com/paperbenni-bot/training-material.git` instead.)
+
 ## Usage
 
 The content of the material is developed in Markdown and a templating system ([Jekyll](http://jekyllrb.com/)) is used to format the tutorials and generate a website ([http://training.galaxyproject.org](http://training.galaxyproject.org)).

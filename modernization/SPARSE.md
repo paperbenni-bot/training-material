@@ -20,6 +20,43 @@ sparse `introduction` checkout):
 | Dev preview to first rendered page | under a minute |
 | Optional subset build check | ~30 s |
 
+## Fastest path: the setup helper
+
+From a minimal clone (only root files + the helper checked out):
+
+```bash
+git clone --filter=blob:none --no-checkout --sparse <repo-url> galaxy-training
+cd galaxy-training
+git sparse-checkout set --no-cone '/contribute.ts' '/package.json' '/bun.lock'
+git checkout
+bun run contribute.ts
+```
+
+`bun install` is *not* needed for the helper itself (it runs on Bun
+builtins alone, with numbered menus); on a terminal it offers to run
+`bun install --ignore-scripts` for you and then upgrades to
+`@clack/prompts` menus. (`package.json`/`bun.lock` are included from
+the start — they're tiny; the expensive part of a full clone is the
+multi-GB git history/blobs, which the partial+sparse clone avoids:
+you fetch blobs only for the patterns you select.)
+
+The helper:
+
+- lists topics and tutorials from the git tree (nothing downloaded),
+- checks out your selection via sparse patterns (shared site dirs —
+  `.vitepress`, `metadata`, `faqs`, `shared`, `_includes`, `_layouts`,
+  css/js/fonts — always included; forgetting them is the classic
+  manual-setup breakage),
+- changes selection later (add/remove topics, shrink back down),
+- scaffolds a new tutorial by copying `tutorial-template/` whole
+  (you fill in the content; see the guides it prints),
+- prints the `GTN_ONLY_TOPIC=…` preview command and URL,
+- is scriptable: `--list-topics`, `--list-tutorials <topic>`,
+  `--topic <t> --tutorial <s>`, `--add-topic`, `--remove-topic`,
+  `--new-tutorial --slug <s>`, `--status`, `--everything --yes`.
+
+The manual recipe below is exactly what it automates.
+
 ## What you need
 
 - `git` and [Bun](https://bun.sh) (one-time installs)

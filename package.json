@@ -19,6 +19,7 @@
     "markdown-yaml-metadata-parser": "^3.0.0"
   },
   "devDependencies": {
+    "@clack/prompts": "^1.9.0",
     "sass": "^1.109.0",
     "vitepress": "2.0.0-alpha.21",
     "vue": "^3.5.47",
